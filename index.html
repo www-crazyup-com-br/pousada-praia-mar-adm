@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Login · Sistema da Pousada</title>
+  <link rel="icon" href="img/logo.jpg">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="login-page">
+    <aside class="login-hero">
+      <div class="brand">
+        <div class="brand-logo"><img src="img/logo.jpg" alt="Logo Pousada Praia Mar"></div>
+        <div class="brand-name"><span id="hero-nome">Pousada</span><small>Sistema Administrativo</small></div>
+      </div>
+
+      <div>
+        <h1>Gerencie sua pousada<br>de forma simples.</h1>
+        <p>Reservas, check-in e check-out, mapa de quartos, hóspedes e financeiro — tudo em um só painel.</p>
+        <div class="hero-features">
+          <div><span class="ic-wrap"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>Calendário de reservas com controle de conflitos</div>
+          <div><span class="ic-wrap"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg></span>Mapa dos 6 quartos em tempo real</div>
+          <div><span class="ic-wrap"><svg class="ic" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 16v-4M12 16V8M17 16v-7"/></svg></span>Relatórios de ocupação e faturamento</div>
+        </div>
+      </div>
+
+      <small>&copy; <span id="ano"></span> · Sistema de Gestão de Pousada</small>
+    </aside>
+
+    <main class="login-box">
+      <form class="login-card" id="login-form" autocomplete="on">
+        <h2>Bem-vindo de volta 👋</h2>
+        <p class="sub">Entre com suas credenciais para acessar o painel.</p>
+
+        <div class="login-error" id="login-error">Usuário ou senha inválidos.</div>
+
+        <div class="field">
+          <label for="usuario">Usuário</label>
+          <div class="input-icon">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <input type="text" id="usuario" name="usuario" placeholder="Digite seu usuário" required autofocus autocomplete="username">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="senha">Senha</label>
+          <div class="input-icon">
+            <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <input type="password" id="senha" name="senha" placeholder="Digite sua senha" required autocomplete="current-password">
+          </div>
+        </div>
+
+        <div class="login-row">
+          <label><input type="checkbox" id="lembrar"> Manter conectado</label>
+          <a href="#" id="mostrar-senha">Mostrar senha</a>
+        </div>
+
+        <button type="submit" class="btn primary block">Entrar no painel</button>
+
+        <div class="login-hint">Acesso inicial: <b>admin</b> / <b>admin123</b><br>(altere em Configurações após entrar)</div>
+      </form>
+    </main>
+  </div>
+
+  <script src="js/data.js"></script>
+  <script>
+    if (isLogged()) location.replace('painel.html');
+
+    const db = loadDB();
+    document.getElementById('hero-nome').textContent = db.config.nome;
+    document.getElementById('ano').textContent = new Date().getFullYear();
+    document.title = 'Login · ' + db.config.nome;
+
+    // Esconde a dica de senha padrão quando ela já foi alterada
+    if (!(db.config.usuario === 'admin' && db.config.senha === 'admin123')) {
+      document.querySelector('.login-hint').style.display = 'none';
+    }
+
+    document.getElementById('mostrar-senha').addEventListener('click', e => {
+      e.preventDefault();
+      const s = document.getElementById('senha');
+      s.type = s.type === 'password' ? 'text' : 'password';
+      e.target.textContent = s.type === 'password' ? 'Mostrar senha' : 'Ocultar senha';
+    });
+
+    document.getElementById('login-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const u = document.getElementById('usuario').value.trim();
+      const s = document.getElementById('senha').value;
+      const cfg = loadDB().config;
+      if (u === cfg.usuario && s === cfg.senha) {
+        setLogged(u, document.getElementById('lembrar').checked);
+        location.replace('painel.html');
+      } else {
+        const err = document.getElementById('login-error');
+        err.classList.add('show');
+        document.getElementById('senha').value = '';
+        document.getElementById('senha').focus();
+      }
+    });
+  </script>
+</body>
+</html>
