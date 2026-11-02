@@ -1,0 +1,45 @@
+rules_version = '2';
+
+// Regras de segurança do banco de dados (Cloud Firestore)
+// Só a conta do administrador (dono) pode ler e gravar os dados da pousada.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function logado() { return request.auth != null; }
+    function caminhoAcesso() { return /databases/$(database)/documents/sistema/acesso; }
+    function ehDono() {
+      return logado() && exists(caminhoAcesso()) && get(caminhoAcesso()).data.dono == request.auth.uid;
+    }
+
+    // Registro de quem é o administrador. Criado uma única vez, no primeiro acesso.
+    match /sistema/acesso {
+      allow get: if true;
+      allow create: if logado()
+        && request.resource.data.keys().hasOnly(['dono', 'criadoEm'])
+        && request.resource.data.dono == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Nome de usuário -> e-mail (permite entrar digitando o usuário em vez do e-mail)
+    match /usuarios/{nome} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if ehDono()
+        && nome.matches('^[a-z0-9._-]{3,30}$')
+        && request.resource.data.keys().hasOnly(['email', 'uid'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email;
+      allow delete: if ehDono();
+    }
+
+    // Dados da pousada
+    match /config/{doc}         { allow read, write: if ehDono(); }
+    match /quartos/{id}         { allow read, write: if ehDono(); }
+    match /hospedes/{id}        { allow read, write: if ehDono(); }
+    match /reservas/{id}        { allow read, write: if ehDono(); }
+    match /lancamentos/{id}     { allow read, write: if ehDono(); }
+
+    // Qualquer outra coisa: negado
+    match /{caminho=**} { allow read, write: if false; }
+  }
+}

@@ -3,9 +3,9 @@
    ========================================================= */
 (function () {
   'use strict';
-  if (!isLogged()) return;
 
-  let db = loadDB();
+  let db = null; // carregado da nuvem em iniciarApp()
+  let renderPendente = false;
   const $ = sel => document.querySelector(sel);
   const content = $('#content');
   const modalRoot = $('#modal-root');
@@ -88,9 +88,12 @@
   const iniciais = nome => String(nome).split(' ').filter(Boolean).slice(0, 2).map(p => p[0]).join('').toUpperCase();
 
   function persist(msg, type) {
-    saveDB(db);
     render();
     if (msg) toast(msg, type);
+    Nuvem.salvar(db).catch(async err => {
+      toast('Não foi possível salvar na nuvem: ' + Nuvem.mensagemErro(err), 'error');
+      try { db = await Nuvem.carregarDados(); render(); } catch (e) { /* mantém a tela atual */ }
+    });
   }
 
   /* ---------------------------------------------------------
@@ -104,9 +107,12 @@
     setTimeout(() => { el.style.transition = '.3s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 3200);
   }
 
-  function closeModal() { modalRoot.innerHTML = ''; }
+  function closeModal() {
+    modalRoot.innerHTML = '';
+    if (renderPendente && db) { renderPendente = false; render(); }
+  }
 
-  function openModal({ title, body, submitText = 'Salvar', submitClass = 'primary', onSubmit, onOpen, size = '' }) {
+  function openModal({ title, body, submitText = 'Salvar', submitClass = 'primary', onSubmit, onOpen, size = '', fixo = false }) {
     modalRoot.innerHTML = `
       <div class="modal-backdrop">
         <form class="modal ${size}" novalidate>
@@ -122,8 +128,11 @@
     const form = backdrop.querySelector('form');
     const errBox = form.querySelector('[data-err]');
     form.showError = msg => { errBox.textContent = msg; errBox.classList.remove('hidden'); errBox.scrollIntoView({ block: 'nearest' }); };
-    form.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeModal));
-    backdrop.addEventListener('mousedown', e => { if (e.target === backdrop) closeModal(); });
+    if (fixo) { form.dataset.fixo = '1'; form.querySelectorAll('[data-close]').forEach(b => b.remove()); }
+    else {
+      form.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeModal));
+      backdrop.addEventListener('mousedown', e => { if (e.target === backdrop) closeModal(); });
+    }
     form.addEventListener('submit', e => {
       e.preventDefault();
       if (!onSubmit) return closeModal();
@@ -142,7 +151,7 @@
     openModal({ title: titulo, size: 'small', body: `<p style="margin:0;line-height:1.6">${msg}</p>`, submitText: botao, submitClass: classe, onSubmit: () => { onYes(); } });
   }
 
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && modalRoot.innerHTML) closeModal(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && modalRoot.innerHTML && !modalRoot.querySelector('[data-fixo]')) closeModal(); });
 
   /* ---------------------------------------------------------
      Regras de negócio
@@ -949,6 +958,7 @@
   /* ===== CONFIGURAÇÕES ===== */
   function pgConfig() {
     const c = db.config;
+    const acessoAtual = Nuvem.dadosUsuario() || { usuario: '', email: '' };
     return `
     <div class="page-head"><div><h1>Configurações</h1><p>Dados da pousada, quartos, acesso e backup</p></div></div>
     <div class="grid-2">
@@ -963,18 +973,15 @@
         </form>
       </section>
       <section class="card">
-        <div class="card-head"><h2>${icon('lock')} Acesso ao sistema</h2>${Auth.atualizadoEm() ? `<span class="muted" style="font-size:12px">Última alteração: ${new Date(Auth.atualizadoEm()).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</span>` : ''}</div>
-        ${Auth.temRecuperacao() ? '' : `<div class="form-error" style="margin-bottom:14px">${icon('alert')} Você ainda não tem um código de recuperação. Gere agora para não correr o risco de perder o acesso.</div>`}
+        <div class="card-head"><h2>${icon('lock')} Acesso ao sistema</h2><span class="muted" style="font-size:12px">Vale no computador e no celular</span></div>
         <form data-form="acesso" class="form-grid" autocomplete="off">
-          <label class="span2">Usuário<input name="usuario" value="${esc(Auth.usuario())}" required autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+          <label>Usuário<input name="usuario" value="${esc(acessoAtual.usuario)}" required autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+          <label>E-mail de recuperação<input type="email" name="email" value="${esc(acessoAtual.email)}" required autocomplete="email"></label>
           <label>Nova senha<input type="password" name="nova" autocomplete="new-password" placeholder="Em branco = manter atual"></label>
           <label>Confirmar nova senha<input type="password" name="conf" autocomplete="new-password"></label>
           <label class="span2">Senha atual (obrigatória para confirmar) *<input type="password" name="atual" required autocomplete="current-password"></label>
-          <p class="span2 hint" style="margin:0">A senha deve ter no mínimo 8 caracteres, com letras e números. Ela é guardada criptografada e nunca aparece em texto.</p>
-          <div class="span2" style="display:flex;gap:10px;flex-wrap:wrap">
-            <button type="submit" class="btn primary">Salvar alterações</button>
-            <button type="button" class="btn ghost" data-action="novo-codigo">${icon('lock')} Gerar novo código de recuperação</button>
-          </div>
+          <p class="span2 hint" style="margin:0">A senha deve ter no mínimo 8 caracteres, com letras e números. O link de "Esqueci minha senha" é enviado para o e-mail de recuperação.</p>
+          <div class="span2"><button type="submit" class="btn primary">Salvar alterações</button></div>
         </form>
       </section>
     </div>
@@ -1030,11 +1037,13 @@
     dot.textContent = pend;
     dot.classList.toggle('hidden', !pend);
     ['#side-nome', '#top-nome'].forEach(s => ($(s).textContent = db.config.nome));
-    $('#user-nome').textContent = db.config.responsavel || Auth.usuario();
-    $('#avatar').textContent = iniciais(db.config.responsavel || Auth.usuario());
+    const quem = db.config.responsavel || Nuvem.dadosUsuario()?.usuario || 'Admin';
+    $('#user-nome').textContent = quem;
+    $('#avatar').textContent = iniciais(quem);
   }
 
   function render() {
+    if (!db) return;
     const p = paginaAtual();
     renderNav();
     content.innerHTML = PAGES[p].render();
@@ -1053,7 +1062,7 @@
      Ações (delegação de eventos)
      --------------------------------------------------------- */
   const ACTIONS = {
-    'logout': () => confirmar('Deseja sair do sistema?', () => { logout(); location.replace('index.html?motivo=saiu'); }, { titulo: 'Sair', botao: 'Sair' }),
+    'logout': () => confirmar('Deseja sair do sistema?', () => sairPara('saiu'), { titulo: 'Sair', botao: 'Sair' }),
     'go-checkin': () => (location.hash = 'checkin'),
     'room-status': d => formStatusQuarto(d.id),
     'room-set': d => alterarStatusQuarto(d.id, d.status),
@@ -1143,38 +1152,43 @@
       persist('Dados da pousada salvos.');
     },
     acesso: async (d, form) => {
-      const novoUser = d.usuario.trim();
-      const mudouUser = novoUser !== Auth.usuario();
+      const atual = Nuvem.dadosUsuario();
+      if (!atual) return sairPara();
+      const novoUser = Nuvem.normUsuario(d.usuario), novoEmail = d.email.trim();
+      const mudouUser = novoUser !== Nuvem.normUsuario(atual.usuario);
+      const mudouEmail = novoEmail.toLowerCase() !== String(atual.email).toLowerCase();
       const mudouSenha = !!(d.nova || d.conf);
-      const erroU = Auth.validarUsuario(novoUser);
+      const erroU = Nuvem.validarUsuario(novoUser);
       if (erroU) return toast(erroU, 'error');
-      if (!mudouUser && !mudouSenha) return toast('Nenhuma alteração para salvar. Altere o usuário ou preencha a nova senha.', 'warn');
+      if (!Nuvem.pareceEmail(novoEmail)) return toast('Informe um e-mail de recuperação válido.', 'error');
+      if (!mudouUser && !mudouSenha && !mudouEmail) return toast('Nenhuma alteração para salvar.', 'warn');
       if (mudouSenha) {
-        const erroS = Auth.validarSenha(d.nova, novoUser);
+        const erroS = Nuvem.validarSenha(d.nova, novoUser);
         if (erroS) return toast(erroS, 'error');
         if (d.nova !== d.conf) return toast('A confirmação não confere com a nova senha.', 'error');
       }
       if (!d.atual) return toast('Digite sua senha atual para confirmar a alteração.', 'error');
       const btn = form.querySelector('button[type=submit]');
-      btn.disabled = true; btn.textContent = 'Verificando…';
+      btn.disabled = true; btn.textContent = 'Salvando…';
       try {
-        if (!(await confirmarSenhaAtual(d.atual))) return;
-        await Auth.alterar({ usuario: mudouUser ? novoUser : null, senha: mudouSenha ? d.nova : null });
-        setLogged(Auth.usuario());
+        const feito = await Nuvem.alterarAcesso({ senhaAtual: d.atual, usuario: mudouUser ? novoUser : null, senha: mudouSenha ? d.nova : null, email: mudouEmail ? novoEmail : null });
         render();
         openModal({
           title: 'Acesso atualizado',
           size: 'small',
           body: `<div class="success-icon">${icon('check')}</div>
-            <p style="text-align:center;margin:0 0 10px;font-size:15px"><b>Alteração salva com sucesso!</b></p>
-            <p style="text-align:center;margin:0 0 14px;line-height:1.7">
-              ${mudouUser ? `Novo usuário: <b>${esc(novoUser)}</b><br>` : ''}
-              ${mudouSenha ? 'Sua nova senha já está valendo.' : ''}</p>
-            <p class="muted" style="font-size:13px;line-height:1.6;margin:0">A alteração ficou gravada de forma permanente e a senha anterior deixou de funcionar.
-            Use os novos dados no próximo login.</p>`,
+            <p style="text-align:center;margin:0 0 12px;font-size:15px"><b>Alteração salva com sucesso!</b></p>
+            <ul class="code-tips" style="margin-bottom:12px">
+              ${feito.usuario ? `<li>Novo usuário: <b>${esc(feito.usuario)}</b></li>` : ''}
+              ${feito.senha ? '<li>A nova senha já está valendo em todos os aparelhos. A senha anterior deixou de funcionar.</li>' : ''}
+              ${feito.email ? `<li>Enviamos um link de confirmação para <b>${esc(feito.email)}</b>. O novo e-mail só passa a valer depois que você clicar no link. Em seguida, entre uma vez digitando o novo e-mail.</li>` : ''}
+            </ul>
+            <p class="muted" style="font-size:13px;line-height:1.6;margin:0">As alterações ficam gravadas no servidor e valem no computador e no celular.</p>`,
         });
+      } catch (err) {
+        toast(/invalid-credential|wrong-password/.test(err.code || '') ? 'Senha atual incorreta.' : Nuvem.mensagemErro(err), 'error');
       } finally {
-        btn.disabled = false; btn.textContent = 'Salvar alterações';
+        if (document.body.contains(btn)) { btn.disabled = false; btn.textContent = 'Salvar alterações'; }
       }
     },
     quartos: d => {
@@ -1322,80 +1336,113 @@
   }
 
   /* ---------------------------------------------------------
-     Segurança: senha atual, código de recuperação, inatividade
+     Nuvem: sessão, inatividade, sincronização e inicialização
      --------------------------------------------------------- */
-  // Confere a senha atual com bloqueio por tentativas. Se bloquear, encerra a sessão.
-  async function confirmarSenhaAtual(senha, form) {
-    if (Auth.bloqueadoAte()) { logout(); location.replace('index.html'); return false; }
-    if (await Auth.verificarSenha(senha)) { Auth.limparTentativas(); return true; }
-    const r = Auth.registrarFalha();
-    if (r.ate) { logout(); location.replace('index.html'); return false; }
-    const m = `Senha atual incorreta. Restam ${r.restantes} tentativa(s) antes do bloqueio.`;
-    form ? form.showError(m) : toast(m, 'error');
-    return false;
+  function sairPara(motivo) {
+    Nuvem.sair().finally(() => location.replace('index.html' + (motivo ? '?motivo=' + motivo : '')));
   }
-
-  function mostrarCodigoRecuperacao(codigo) {
-    openModal({
-      title: 'Novo código de recuperação',
-      submitText: 'Concluir',
-      body: `
-        <p style="margin:0 0 6px;line-height:1.6">Se esquecer a senha ou o usuário, este código é a <b>única forma</b> de recuperar o acesso. Ele aparece <b>só agora</b>. O código anterior deixou de valer.</p>
-        <div class="code-box">${esc(codigo)}</div>
-        <div class="code-actions">
-          <button type="button" class="btn ghost" data-c="copiar">Copiar</button>
-          <button type="button" class="btn ghost" data-c="baixar">Baixar arquivo</button>
-        </div>
-        <ul class="code-tips">
-          <li>Anote em papel ou salve num pen drive guardado em local seguro.</li>
-          <li>Não deixe o arquivo salvo no computador da recepção.</li>
-        </ul>
-        <label class="check-row"><input type="checkbox" data-c="ok"> Já guardei meu código em local seguro</label>`,
-      onOpen: form => {
-        const ok = form.querySelector('[data-c=ok]'), concluir = form.querySelector('button[type=submit]');
-        concluir.disabled = true;
-        ok.addEventListener('change', () => (concluir.disabled = !ok.checked));
-        form.querySelector('[data-c=copiar]').addEventListener('click', async e => {
-          try { await navigator.clipboard.writeText(codigo); e.target.textContent = 'Copiado ✓'; }
-          catch (err) { e.target.textContent = 'Selecione e copie'; }
-        });
-        form.querySelector('[data-c=baixar]').addEventListener('click', () => Auth.baixarCodigo(codigo, Auth.usuario(), db.config.nome));
-        form.querySelector('.modal-foot [data-close]').classList.add('hidden');
-      },
-      onSubmit: () => { render(); toast('Código de recuperação atualizado.'); },
-    });
-  }
-
-  ACTIONS['novo-codigo'] = () => openModal({
-    title: 'Gerar novo código de recuperação',
-    size: 'small',
-    submitText: 'Gerar código',
-    body: `<p style="margin:0 0 14px;line-height:1.6">Um novo código será criado e o código anterior <b>deixará de funcionar</b>. Confirme com sua senha atual.</p>
-      <div class="form-grid"><label class="span2">Senha atual<input type="password" name="atual" autocomplete="current-password" required></label></div>`,
-    onSubmit: (d, form) => {
-      const btn = form.querySelector('button[type=submit]');
-      btn.disabled = true; btn.textContent = 'Verificando…';
-      (async () => {
-        if (await confirmarSenhaAtual(d.atual, form)) mostrarCodigoRecuperacao(await Auth.novoCodigo());
-        else if (document.body.contains(btn)) { btn.disabled = false; btn.textContent = 'Gerar código'; }
-      })();
-      return false;
-    },
-  });
 
   // Encerra a sessão após 30 minutos sem uso
   let ultimoToque = 0;
   ['click', 'keydown', 'mousemove', 'scroll', 'touchstart'].forEach(ev => document.addEventListener(ev, () => {
     const agora = Date.now();
-    if (agora - ultimoToque > 15000) { ultimoToque = agora; renovarSessao(); }
+    if (agora - ultimoToque > 15000 && !Nuvem.sessaoExpirada()) { ultimoToque = agora; Nuvem.marcarAtividade(); }
   }, { passive: true, capture: true }));
-  setInterval(() => { if (!isLogged()) { logout(); location.replace('index.html?motivo=inatividade'); } }, 15000);
+  setInterval(() => { if (db && Nuvem.sessaoExpirada()) sairPara('inatividade'); }, 15000);
 
-  // Sincroniza se o sistema estiver aberto em outra aba
-  window.addEventListener('storage', e => {
-    if (e.key === DB_KEY && e.newValue) { db = JSON.parse(e.newValue); if (!modalRoot.innerHTML) render(); }
-    if (e.key === ACESSO_KEY) { if (!Auth.configurado()) location.replace('index.html'); else if (!modalRoot.innerHTML) render(); }
-  });
+  // Indicador de sincronização
+  let salvando = 0;
+  function statusSync(n = salvando) {
+    salvando = n;
+    const el = $('#sync');
+    const off = !navigator.onLine;
+    el.className = 'sync ' + (off ? 'off' : n ? 'busy' : 'ok');
+    el.querySelector('span').textContent = off ? 'Sem internet' : n ? 'Salvando…' : 'Salvo na nuvem';
+    el.title = off ? 'Sem conexão. As alterações serão enviadas quando a internet voltar — não feche o sistema.' : 'Situação da sincronização com a nuvem';
+  }
+  window.addEventListener('online', () => statusSync());
+  window.addEventListener('offline', () => statusSync());
+  window.addEventListener('beforeunload', e => { if (salvando) { e.preventDefault(); e.returnValue = ''; } });
 
-  render();
+  // Nuvem vazia (primeira vez): enviar os dados deste computador ou começar do zero
+  function prepararNuvemVazia() {
+    let local = null;
+    try {
+      const raw = localStorage.getItem(DB_KEY);
+      if (raw) { const l = JSON.parse(raw); if (l && Array.isArray(l.quartos)) local = migrarDB(l); }
+    } catch (e) { local = null; }
+    const zero = () => {
+      const b = seedDB();
+      b.hospedes = []; b.reservas = []; b.lancamentos = [];
+      b.quartos.forEach(q => (q.status = 'disponivel'));
+      return b;
+    };
+    return new Promise(resolve => {
+      openModal({
+        title: 'Bem-vindo ao sistema online!',
+        fixo: true,
+        submitText: local ? 'Enviar dados deste computador' : 'Começar a usar',
+        body: local
+          ? `<p style="margin:0 0 12px;line-height:1.6">Encontramos dados salvos <b>neste computador</b>:</p>
+             <div class="summary"><div><small>Hóspedes</small><b>${local.hospedes.length}</b></div><div><small>Reservas</small><b>${local.reservas.length}</b></div>
+             <div><small>Lançamentos</small><b>${local.lancamentos.length}</b></div><div><small>Quartos</small><b>${local.quartos.map(q => esc(q.numero)).join(', ')}</b></div></div>
+             <p style="line-height:1.6">Quer enviar esses dados para a nuvem? Assim eles aparecem também no celular.</p>
+             <p class="muted" style="font-size:13px;line-height:1.6;margin:0">Se forem só os dados de exemplo, escolha <b>Começar do zero</b>: o sistema começa vazio, só com os 6 quartos.</p>`
+          : `<p style="margin:0;line-height:1.6">O sistema vai começar vazio, só com os 6 quartos da pousada. Tudo o que você cadastrar fica salvo na nuvem e aparece em todos os aparelhos.</p>`,
+        onOpen: form => {
+          if (!local) return;
+          const b = document.createElement('button');
+          b.type = 'button'; b.className = 'btn ghost'; b.textContent = 'Começar do zero';
+          b.addEventListener('click', () => { closeModal(); resolve({ dados: zero(), enviouLocal: false }); });
+          form.querySelector('.modal-foot').prepend(b);
+        },
+        onSubmit: () => { resolve(local ? { dados: local, enviouLocal: true } : { dados: zero(), enviouLocal: false }); },
+      });
+    });
+  }
+
+  async function iniciarApp() {
+    const texto = $('#carregando-texto');
+    if (!Nuvem.iniciar()) return location.replace('index.html');
+    try {
+      const u = await Nuvem.usuarioAtual();
+      if (!u) return location.replace('index.html');
+      if (Nuvem.sessaoExpirada()) return sairPara('inatividade');
+      if (!(await Nuvem.ehDono(u.uid))) return sairPara();
+      Nuvem.marcarAtividade();
+      let dados = await Nuvem.carregarDados();
+      // remove credenciais antigas que ficavam guardadas no navegador
+      ['pousada_acesso_v1', 'pousada_tentativas', 'pousada_auth'].forEach(k => localStorage.removeItem(k));
+      document.body.classList.remove('carregando');
+
+      if (!dados.config) {
+        const escolha = await prepararNuvemVazia();
+        dados = escolha.dados;
+        delete dados.config.usuario; delete dados.config.senha;
+        dados.config.nome = dados.config.nome || NOME_POUSADA;
+        db = dados;
+        texto.textContent = 'Enviando dados para a nuvem…';
+        document.body.classList.add('carregando');
+        await Nuvem.salvar(db);
+        if (escolha.enviouLocal) localStorage.removeItem(DB_KEY);
+        document.body.classList.remove('carregando');
+        toast(escolha.enviouLocal ? 'Dados enviados para a nuvem com sucesso!' : 'Tudo pronto! Bom trabalho.');
+      } else {
+        ['quartos', 'hospedes', 'reservas', 'lancamentos'].forEach(k => (dados[k] = dados[k] || []));
+        db = migrarDB(dados);
+      }
+
+      render();
+      Nuvem.aoMudarStatus(statusSync);
+      Nuvem.ouvir((colecao, valor) => {
+        if (colecao === 'config') db.config = valor; else db[colecao] = valor;
+        if (modalRoot.innerHTML) renderPendente = true; else render();
+      });
+    } catch (err) {
+      document.body.classList.add('carregando');
+      texto.innerHTML = 'Não foi possível carregar os dados.<br><small>' + esc(Nuvem.mensagemErro(err)) + '</small><br><button class="btn primary" style="margin-top:14px" onclick="location.reload()">Tentar novamente</button>';
+    }
+  }
+
+  iniciarApp();
 })();

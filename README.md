@@ -1,12 +1,17 @@
 # Pousada Praia Mar · Sistema Administrativo
 
 Painel de controle para administrar os 6 quartos da Pousada Praia Mar (Baixú, Auê, Maian, Hayô, Hahâu e Angorô).
+Funciona no computador e no celular com o mesmo login. Os dados ficam na nuvem (Firebase) e são sincronizados em tempo real.
 
 ## Como usar
 
-Abra o arquivo `index.html` no navegador (Chrome ou Edge). Não é preciso instalar nada.
+Acesse pelo link do GitHub Pages (no computador ou no celular):
+**https://gleidson-desenvolvimento.github.io/painel-ADM-pousada-praia-mar/**
 
-No **primeiro acesso**, o sistema pede para criar o usuário e a senha do administrador (não existe senha padrão) e mostra um **código de recuperação**. Guarde esse código em local seguro: ele é a única forma de recuperar o acesso se a senha ou o usuário forem esquecidos.
+- **Primeiro acesso:** o sistema pede para criar o usuário, o e-mail de recuperação e a senha do administrador. Não existe senha padrão.
+- **Login:** usuário (ou e-mail) e senha, em qualquer aparelho.
+- **Esqueci minha senha:** o sistema envia um link para o e-mail de recuperação.
+- **Esqueci o usuário:** entre digitando o e-mail no lugar do usuário.
 
 ## Funcionalidades
 
@@ -17,29 +22,39 @@ No **primeiro acesso**, o sistema pede para criar o usuário e a senha do admini
 - **Check-in / Check-out**: cobrança com extras e desconto, com lançamento automático no financeiro
 - **Financeiro**: receitas, despesas e saldo do mês
 - **Relatórios**: ocupação, diária média (ADR), RevPAR, gráficos de 6 meses e exportação em CSV
-- **Configurações**: dados da pousada, quartos, senha e backup em planilha do Excel (.xlsx)
+- **Configurações**: dados da pousada, quartos, acesso (usuário, e-mail e senha) e backup em planilha do Excel (.xlsx)
 
 ## Estrutura
 
 ```
-index.html      tela de login
-painel.html     painel administrativo
-css/style.css   estilos
-js/data.js      armazenamento (localStorage) e dados iniciais
-js/xlsx.js      geração e leitura das planilhas de backup (.xlsx)
-js/app.js       telas e regras do sistema
-img/logo.jpg    logo da pousada
+index.html             tela de acesso (primeiro acesso, login e recuperação de senha)
+painel.html            painel administrativo
+css/style.css          estilos
+js/firebase-config.js  dados de conexão do projeto Firebase
+js/nuvem.js            login (Firebase Authentication) e sincronização (Cloud Firestore)
+js/data.js             utilitários e dados iniciais
+js/xlsx.js             geração e leitura das planilhas de backup (.xlsx)
+js/app.js              telas e regras do sistema
+firestore.rules        regras de segurança do banco de dados
+img/logo.jpg           logo da pousada
 ```
 
-## Importante
+## Configuração do Firebase (feita uma única vez)
 
-Os dados ficam salvos **no navegador** de quem usa (localStorage). Eles não são compartilhados entre computadores e somem se o histórico do navegador for limpo. Use **Configurações → Baixar backup** com frequência. O backup é uma planilha do Excel que pode ser aberta e consultada normalmente. Para recuperar os dados, use **Restaurar backup** com o mesmo arquivo.
+1. Em https://console.firebase.google.com, crie um projeto (o Google Analytics pode ficar desativado).
+2. **Authentication → Começar → E-mail/senha → Ativar**.
+3. **Authentication → Configurações → Domínios autorizados**: adicione `gleidson-desenvolvimento.github.io`.
+4. **Firestore Database → Criar banco de dados**: local `southamerica-east1 (São Paulo)`, modo **produção**.
+5. **Firestore Database → Regras**: cole o conteúdo de `firestore.rules` e clique em **Publicar**.
+6. **Configurações do projeto → Seus apps → Web (`</>`)**: registre o app e copie o objeto `firebaseConfig` para `js/firebase-config.js`.
 
-### Segurança do acesso
+Os valores de `firebaseConfig` são identificadores públicos do projeto, não senhas. A proteção dos dados é feita pelas regras de segurança.
 
-- A senha e o código de recuperação são guardados só como hash criptográfico (PBKDF2-SHA256, 600.000 iterações, com salt). Nunca ficam gravados em texto.
-- Após 5 tentativas erradas, o acesso fica bloqueado temporariamente (5, 10, 20… até 60 minutos).
+## Segurança
+
+- Login pelo Firebase Authentication (Google): as senhas ficam guardadas só no servidor, com hash, e nunca no navegador.
+- O servidor bloqueia tentativas repetidas de senha errada.
+- Regras do banco: só a conta do administrador lê e grava os dados. Qualquer outra conta, mesmo logada, é barrada.
 - A sessão termina ao fechar o navegador ou após 30 minutos sem uso.
-- Usuário e senha não entram no backup.
-
-Limitação: como o sistema funciona sem servidor, os dados ficam no navegador do computador. Quem tiver acesso ao computador e conhecimento técnico (ferramentas de desenvolvedor do navegador) consegue ler os dados armazenados. Para proteção total e acesso de vários aparelhos, é necessária uma versão com servidor e banco de dados.
+- Os dados não ficam gravados no aparelho depois de sair.
+- O backup em planilha não inclui usuário nem senha.

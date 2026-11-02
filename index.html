@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="referrer" content="no-referrer">
-  <title>Acesso · Sistema da Pousada</title>
+  <title>Acesso · Pousada Praia Mar</title>
   <link rel="icon" href="img/logo.jpg">
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -13,16 +13,16 @@
     <aside class="login-hero">
       <div class="brand">
         <div class="brand-logo"><img src="img/logo.jpg" alt="Logo Pousada Praia Mar"></div>
-        <div class="brand-name"><span id="hero-nome">Pousada</span><small>Sistema Administrativo</small></div>
+        <div class="brand-name"><span id="hero-nome">Pousada Praia Mar</span><small>Sistema Administrativo</small></div>
       </div>
 
       <div>
-        <h1>Gerencie sua pousada<br>de forma simples.</h1>
-        <p>Reservas, check-in e check-out, mapa de quartos, hóspedes e financeiro — tudo em um só painel.</p>
+        <h1>Gerencie sua pousada<br>de qualquer lugar.</h1>
+        <p>Reservas, check-in e check-out, mapa de quartos, hóspedes e financeiro — no computador ou no celular, sempre sincronizados.</p>
         <div class="hero-features">
-          <div><span class="ic-wrap"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>Calendário de reservas com controle de conflitos</div>
-          <div><span class="ic-wrap"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg></span>Mapa dos 6 quartos em tempo real</div>
-          <div><span class="ic-wrap"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>Acesso protegido com senha criptografada</div>
+          <div><span class="ic-wrap"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg></span>Mesmo login no computador e no celular</div>
+          <div><span class="ic-wrap"><svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></span>Dados sincronizados em tempo real</div>
+          <div><span class="ic-wrap"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>Acesso protegido e recuperação por e-mail</div>
         </div>
       </div>
 
@@ -31,29 +31,45 @@
 
     <main class="login-box">
       <div class="login-card">
+        <div class="brand mobile-brand">
+          <div class="brand-logo"><img src="img/logo.jpg" alt=""></div>
+          <div class="brand-name">Pousada Praia Mar<small>Sistema Administrativo</small></div>
+        </div>
+
         <div class="login-msg hidden" id="msg" role="alert"></div>
 
         <!-- Carregando -->
-        <div class="view" id="v-carregando"><p class="sub" style="text-align:center;margin:20px 0">Carregando…</p></div>
+        <div class="view" id="v-carregando"><p class="sub" style="text-align:center;margin:20px 0">Conectando…</p></div>
+
+        <!-- Sistema ainda não conectado ao Firebase -->
+        <div class="view hidden" id="v-semconfig">
+          <span class="pill orange">Configuração pendente</span>
+          <h2>Sistema ainda não conectado</h2>
+          <p class="sub">O servidor (Firebase) ainda não foi configurado. Preencha o arquivo <code>js/firebase-config.js</code> com os dados do projeto.</p>
+        </div>
 
         <!-- 1) PRIMEIRO ACESSO -->
         <form class="view hidden" id="v-setup" autocomplete="off" novalidate>
           <span class="pill">Primeiro acesso</span>
           <h2>Crie o acesso do administrador</h2>
-          <p class="sub">Defina o usuário e a senha para entrar no sistema. Por segurança, não existe senha padrão.</p>
+          <p class="sub">Esse login funcionará em qualquer aparelho: computador, celular ou tablet.</p>
           <div class="field">
             <label for="s-usuario">Usuário</label>
-            <input type="text" id="s-usuario" autocomplete="username" placeholder="Ex.: recepcao" required>
+            <input type="text" id="s-usuario" autocomplete="username" placeholder="Ex.: recepcao" autocapitalize="off" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="s-email">E-mail para recuperar a senha</label>
+            <input type="email" id="s-email" autocomplete="email" placeholder="seuemail@exemplo.com">
           </div>
           <div class="field">
             <label for="s-senha">Senha</label>
-            <input type="password" id="s-senha" autocomplete="new-password" placeholder="Mínimo 8 caracteres, com letras e números" required>
+            <input type="password" id="s-senha" autocomplete="new-password" placeholder="Mínimo 8 caracteres, com letras e números">
             <div class="pw-meter" id="s-meter"><i></i><i></i><i></i><i></i></div>
             <small class="pw-label" id="s-meter-label"></small>
           </div>
           <div class="field">
             <label for="s-conf">Confirme a senha</label>
-            <input type="password" id="s-conf" autocomplete="new-password" required>
+            <input type="password" id="s-conf" autocomplete="new-password">
           </div>
           <label class="check-row"><input type="checkbox" data-mostrar> Mostrar senha</label>
           <button type="submit" class="btn primary block">Criar acesso</button>
@@ -62,109 +78,68 @@
         <!-- 2) LOGIN -->
         <form class="view hidden" id="v-login" autocomplete="on" novalidate>
           <h2>Bem-vindo de volta 👋</h2>
-          <p class="sub">Entre com seu usuário e senha para acessar o painel.</p>
+          <p class="sub">Entre com seu usuário e senha.</p>
           <div class="field">
-            <label for="usuario">Usuário</label>
+            <label for="usuario">Usuário ou e-mail</label>
             <div class="input-icon">
               <svg class="ic" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-              <input type="text" id="usuario" placeholder="Digite seu usuário" required autocomplete="username" autocapitalize="off" spellcheck="false">
+              <input type="text" id="usuario" placeholder="Digite seu usuário" autocomplete="username" autocapitalize="off" spellcheck="false">
             </div>
           </div>
           <div class="field">
             <label for="senha">Senha</label>
             <div class="input-icon">
               <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-              <input type="password" id="senha" placeholder="Digite sua senha" required autocomplete="current-password">
+              <input type="password" id="senha" placeholder="Digite sua senha" autocomplete="current-password">
             </div>
           </div>
           <div class="login-row">
             <label><input type="checkbox" data-mostrar> Mostrar senha</label>
-            <button type="button" class="link-btn" data-ir="recuperar">Esqueci minha senha ou usuário</button>
+            <button type="button" class="link-btn" data-ir="recuperar">Esqueci minha senha</button>
           </div>
           <button type="submit" class="btn primary block">Entrar no painel</button>
-          <p class="login-foot">Por segurança, a sessão é encerrada ao fechar o navegador ou após 30 minutos sem uso.</p>
+          <p class="login-foot">Esqueceu o usuário? Entre digitando seu <b>e-mail</b> no lugar dele.<br>Por segurança, a sessão termina ao fechar o navegador ou após 30 minutos sem uso.</p>
         </form>
 
-        <!-- 3) RECUPERAÇÃO -->
+        <!-- 3) RECUPERAÇÃO DE SENHA -->
         <form class="view hidden" id="v-recuperar" autocomplete="off" novalidate>
-          <span class="pill orange">Recuperar acesso</span>
-          <div id="r-passo1">
-            <h2>Esqueceu a senha ou o usuário?</h2>
-            <p class="sub">Digite o <b>código de recuperação</b> que você guardou ao criar o acesso. Ele tem o formato <code>XXXX-XXXX-XXXX-XXXX</code>.</p>
-            <div class="field">
-              <label for="r-codigo">Código de recuperação</label>
-              <input type="text" id="r-codigo" class="code-input" placeholder="XXXX-XXXX-XXXX-XXXX" maxlength="19" autocapitalize="characters" spellcheck="false">
-            </div>
-            <button type="submit" class="btn primary block">Verificar código</button>
+          <span class="pill orange">Recuperar senha</span>
+          <h2>Esqueceu a senha?</h2>
+          <p class="sub">Digite seu usuário ou e-mail. Vamos enviar um link para o <b>e-mail cadastrado</b> para você criar uma nova senha.</p>
+          <div class="field">
+            <label for="r-login">Usuário ou e-mail</label>
+            <input type="text" id="r-login" autocomplete="username" autocapitalize="off" spellcheck="false">
           </div>
-          <div id="r-passo2" class="hidden">
-            <h2>Código confirmado ✅</h2>
-            <p class="sub">Seu usuário é: <b id="r-user-atual" class="user-reveal"></b><br>Defina uma nova senha abaixo. Se quiser, também pode trocar o usuário.</p>
-            <div class="field">
-              <label for="r-usuario">Usuário</label>
-              <input type="text" id="r-usuario" autocomplete="username">
-            </div>
-            <div class="field">
-              <label for="r-senha">Nova senha</label>
-              <input type="password" id="r-senha" autocomplete="new-password" placeholder="Mínimo 8 caracteres, com letras e números">
-              <div class="pw-meter" id="r-meter"><i></i><i></i><i></i><i></i></div>
-              <small class="pw-label" id="r-meter-label"></small>
-            </div>
-            <div class="field">
-              <label for="r-conf">Confirme a nova senha</label>
-              <input type="password" id="r-conf" autocomplete="new-password">
-            </div>
-            <label class="check-row"><input type="checkbox" data-mostrar> Mostrar senha</label>
-            <button type="submit" class="btn primary block">Salvar novo acesso</button>
-          </div>
+          <button type="submit" class="btn primary block">Enviar link de recuperação</button>
           <div class="login-row" style="justify-content:center;margin:16px 0 0">
             <button type="button" class="link-btn" data-ir="login">← Voltar para o login</button>
           </div>
           <details class="help">
-            <summary>Perdi também o código de recuperação</summary>
-            <p>Sem o código não é possível recuperar o acesso. Essa proteção existe para que ninguém consiga entrar no sistema sem autorização.
-            Nesse caso, peça ajuda ao responsável técnico pelo sistema: ele pode reinstalar o acesso e, se você tiver um <b>backup em planilha</b>, os dados podem ser restaurados.</p>
+            <summary>Não recebi o e-mail</summary>
+            <p>Confira a caixa de <b>spam</b> ou <b>lixo eletrônico</b>. O e-mail vem de <i>noreply@…firebaseapp.com</i>. O link vale por 1 hora.
+            Se você não tem mais acesso ao e-mail cadastrado, peça ajuda ao responsável técnico: ele consegue redefinir o acesso pelo painel do Firebase.</p>
           </details>
         </form>
-
-        <!-- 4) EXIBIÇÃO DO CÓDIGO DE RECUPERAÇÃO -->
-        <div class="view hidden" id="v-codigo">
-          <span class="pill green">Importante</span>
-          <h2>Guarde seu código de recuperação</h2>
-          <p class="sub">Se esquecer a senha ou o usuário, este código é a <b>única forma</b> de recuperar o acesso. Ele aparece <b>só agora</b>.</p>
-          <div class="code-box" id="c-codigo">----</div>
-          <div class="code-actions">
-            <button type="button" class="btn ghost" id="c-copiar">Copiar</button>
-            <button type="button" class="btn ghost" id="c-baixar">Baixar arquivo</button>
-          </div>
-          <ul class="code-tips">
-            <li>Anote em papel ou salve num pen drive guardado em local seguro.</li>
-            <li>Não deixe o arquivo salvo no computador da recepção.</li>
-            <li>Cada código funciona uma vez. Depois de usado, o sistema gera outro.</li>
-          </ul>
-          <label class="check-row"><input type="checkbox" id="c-ok"> Já guardei meu código em local seguro</label>
-          <button type="button" class="btn primary block" id="c-continuar" disabled>Continuar</button>
-        </div>
       </div>
     </main>
   </div>
 
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="js/firebase-config.js"></script>
   <script src="js/data.js"></script>
-  <script src="js/auth.js"></script>
+  <script src="js/nuvem.js"></script>
   <script>
   (function () {
     'use strict';
     const $ = id => document.getElementById(id);
-    const views = ['carregando', 'setup', 'login', 'recuperar', 'codigo'];
-    let timerBloqueio = null;
-    let codigoValidado = null;
-    let aposCodigo = null;
+    const views = ['carregando', 'semconfig', 'setup', 'login', 'recuperar'];
 
-    /* ---------- utilidades de interface ---------- */
     function mostrar(v) {
       views.forEach(n => $('v-' + n).classList.toggle('hidden', n !== v));
-      const foco = $('v-' + v).querySelector('input:not([type=checkbox]):not([disabled])');
-      if (foco) setTimeout(() => foco.focus(), 30);
+      const foco = $('v-' + v).querySelector('input:not([type=checkbox])');
+      if (foco && !foco.value) setTimeout(() => foco.focus(), 30);
     }
     function msg(texto, tipo = 'error') {
       const el = $('msg');
@@ -172,13 +147,12 @@
       el.className = 'login-msg ' + tipo;
       el.innerHTML = texto;
     }
+    const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     function ocupado(form, sim, rotulo) {
-      const b = [...form.querySelectorAll('button[type=submit]')].find(x => x.offsetParent !== null);
-      if (!b) return;
+      const b = form.querySelector('button[type=submit]');
       if (sim) { b.dataset.txt = b.textContent; b.textContent = rotulo || 'Aguarde…'; b.disabled = true; }
       else { b.textContent = b.dataset.txt || b.textContent; b.disabled = false; }
     }
-    const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
     document.querySelectorAll('[data-mostrar]').forEach(cb => cb.addEventListener('change', () => {
       cb.closest('form').querySelectorAll('input[type=password], input[data-era-senha]').forEach(i => {
@@ -188,184 +162,91 @@
     }));
     document.querySelectorAll('[data-ir]').forEach(b => b.addEventListener('click', () => {
       msg('');
-      if (b.dataset.ir === 'recuperar') { resetRecuperacao(); mostrar('recuperar'); checarBloqueio(); }
-      else { mostrar('login'); checarBloqueio(); }
+      if (b.dataset.ir === 'recuperar') $('r-login').value = $('usuario').value;
+      mostrar(b.dataset.ir);
     }));
 
-    function medidor(input, meterId) {
-      const atualizar = () => {
-        const s = input.value, f = s ? Auth.forcaSenha(s) : 0;
+    (function medidor() {
+      const input = $('s-senha');
+      input.addEventListener('input', () => {
+        const s = input.value, f = s ? Nuvem.forcaSenha(s) : 0;
         const cores = ['#ef4444', '#f59e0b', '#eab308', '#22c55e', '#16a34a'];
         const nomes = ['Muito fraca', 'Fraca', 'Razoável', 'Boa', 'Forte'];
-        $(meterId).querySelectorAll('i').forEach((i, k) => (i.style.background = s && k < Math.max(1, f) ? cores[f] : ''));
-        $(meterId + '-label').textContent = s ? 'Força da senha: ' + nomes[f] : '';
-      };
-      input.addEventListener('input', atualizar);
-    }
-    medidor($('s-senha'), 's-meter');
-    medidor($('r-senha'), 'r-meter');
+        $('s-meter').querySelectorAll('i').forEach((i, k) => (i.style.background = s && k < Math.max(1, f) ? cores[f] : ''));
+        $('s-meter-label').textContent = s ? 'Força da senha: ' + nomes[f] : '';
+      });
+    })();
 
-    function validarNovoAcesso(user, senha, conf) {
-      return Auth.validarUsuario(user) || Auth.validarSenha(senha, user) || (senha !== conf ? 'A confirmação não confere com a senha.' : '');
-    }
-
-    /* ---------- bloqueio por tentativas ---------- */
-    function checarBloqueio() {
-      clearInterval(timerBloqueio);
-      const forms = [$('v-login'), $('v-recuperar')];
-      const ate = Auth.bloqueadoAte();
-      const travar = sim => forms.forEach(f => f.querySelectorAll('button[type=submit]').forEach(b => (b.disabled = sim)));
-      if (!ate) { travar(false); return false; }
-      travar(true);
-      const tick = () => {
-        const s = Math.max(0, Math.ceil((ate - Date.now()) / 1000));
-        if (!s) { clearInterval(timerBloqueio); travar(false); msg('Você já pode tentar novamente.', 'info'); return; }
-        msg(`🔒 Muitas tentativas incorretas. Por segurança, o acesso foi bloqueado temporariamente.<br>Tente novamente em <b>${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}</b>.`, 'error');
-      };
-      tick();
-      timerBloqueio = setInterval(tick, 1000);
-      return true;
-    }
-    function falhou(texto) {
-      const r = Auth.registrarFalha();
-      if (r.ate) checarBloqueio();
-      else msg(`${texto} Restam <b>${r.restantes}</b> tentativa(s) antes do bloqueio temporário.`, 'error');
-    }
-
-    /* ---------- tela do código ---------- */
-    function mostrarCodigo(codigo, depois) {
-      aposCodigo = depois;
-      $('c-codigo').textContent = codigo;
-      $('c-ok').checked = false;
-      $('c-continuar').disabled = true;
-      msg('');
-      mostrar('codigo');
-    }
-    $('c-ok').addEventListener('change', e => ($('c-continuar').disabled = !e.target.checked));
-    $('c-copiar').addEventListener('click', async () => {
-      const t = $('c-codigo').textContent;
-      try { await navigator.clipboard.writeText(t); }
-      catch (e) {
-        const r = document.createRange(); r.selectNodeContents($('c-codigo'));
-        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); document.execCommand('copy'); sel.removeAllRanges();
-      }
-      $('c-copiar').textContent = 'Copiado ✓';
-      setTimeout(() => ($('c-copiar').textContent = 'Copiar'), 2000);
-    });
-    $('c-baixar').addEventListener('click', () => Auth.baixarCodigo($('c-codigo').textContent, Auth.usuario(), loadDB().config.nome));
-    $('c-continuar').addEventListener('click', () => {
-      $('c-codigo').textContent = '';
-      const fn = aposCodigo; aposCodigo = null;
-      fn && fn();
-    });
-
-    function entrar() { location.replace('painel.html'); }
+    const entrarNoPainel = () => location.replace('painel.html');
 
     /* ---------- 1) primeiro acesso ---------- */
     $('v-setup').addEventListener('submit', async e => {
       e.preventDefault();
-      if (Auth.configurado()) { mostrar('login'); return; } // já criado em outra aba
-      const user = $('s-usuario').value.trim(), senha = $('s-senha').value, conf = $('s-conf').value;
-      const erro = validarNovoAcesso(user, senha, conf);
+      const user = Nuvem.normUsuario($('s-usuario').value), email = $('s-email').value.trim();
+      const senha = $('s-senha').value, conf = $('s-conf').value;
+      const erro = Nuvem.validarUsuario(user) || (!Nuvem.pareceEmail(email) ? 'Informe um e-mail válido para recuperar a senha.' : '')
+        || Nuvem.validarSenha(senha, user) || (senha !== conf ? 'A confirmação não confere com a senha.' : '');
       if (erro) return msg(erro);
-      ocupado(e.target, true, 'Protegendo senha…');
+      ocupado(e.target, true, 'Criando acesso…');
       try {
-        const codigo = await Auth.criarAcesso(user, senha);
-        e.target.reset();
-        mostrarCodigo(codigo, () => { mostrar('login'); $('usuario').value = user; $('senha').focus(); msg('✅ Acesso criado com sucesso! Agora entre com seu usuário e senha.', 'ok'); });
-      } catch (err) { msg('Não foi possível criar o acesso: ' + esc(err.message)); }
-      finally { ocupado(e.target, false); }
+        await Nuvem.criarAdministrador(user, email, senha);
+        entrarNoPainel();
+      } catch (err) {
+        msg(Nuvem.mensagemErro(err));
+        if (/ja-configurado/.test(err.code)) mostrar('login');
+      } finally { ocupado(e.target, false); }
     });
 
     /* ---------- 2) login ---------- */
     $('v-login').addEventListener('submit', async e => {
       e.preventDefault();
-      if (checarBloqueio()) return;
-      const user = $('usuario').value, senha = $('senha').value;
-      if (!user.trim() || !senha) return msg('Informe usuário e senha.');
-      ocupado(e.target, true, 'Verificando…');
-      const ok = await Auth.verificarLogin(user, senha);
-      ocupado(e.target, false);
-      $('senha').value = '';
-      if (!ok) { falhou('Usuário ou senha inválidos.'); $('senha').focus(); return; }
-      Auth.limparTentativas();
-      setLogged(Auth.usuario());
-      if (!Auth.temRecuperacao()) {
-        // acesso criado em versão anterior: gerar o código de recuperação agora
-        const codigo = await Auth.novoCodigo();
-        mostrarCodigo(codigo, entrar);
-        msg('Seu acesso agora está protegido com criptografia. Para concluir, guarde o código de recuperação abaixo.', 'info');
-        return;
-      }
-      entrar();
+      const login = $('usuario').value.trim(), senha = $('senha').value;
+      if (!login || !senha) return msg('Informe usuário e senha.');
+      ocupado(e.target, true, 'Entrando…');
+      try {
+        await Nuvem.entrar(login, senha);
+        entrarNoPainel();
+      } catch (err) {
+        $('senha').value = '';
+        $('senha').focus();
+        msg(Nuvem.mensagemErro(err));
+      } finally { ocupado(e.target, false); }
     });
 
     /* ---------- 3) recuperação ---------- */
-    function resetRecuperacao() {
-      codigoValidado = null;
-      $('v-recuperar').reset();
-      $('r-passo1').classList.remove('hidden');
-      $('r-passo2').classList.add('hidden');
-    }
-    $('r-codigo').addEventListener('input', e => {
-      const n = Auth.normalizarCodigo(e.target.value).slice(0, 16);
-      e.target.value = n.replace(/(.{4})(?=.)/g, '$1-');
-    });
     $('v-recuperar').addEventListener('submit', async e => {
       e.preventDefault();
-      if (!codigoValidado) {
-        if (checarBloqueio()) return;
-        const codigo = $('r-codigo').value;
-        if (Auth.normalizarCodigo(codigo).length !== 16) return msg('O código tem 16 caracteres (formato XXXX-XXXX-XXXX-XXXX).');
-        if (!Auth.temRecuperacao()) return msg('Nenhum código de recuperação foi gerado para este acesso. Veja a ajuda abaixo.');
-        ocupado(e.target, true, 'Verificando…');
-        const ok = await Auth.verificarCodigo(codigo);
-        ocupado(e.target, false);
-        if (!ok) return falhou('Código de recuperação inválido.');
-        Auth.limparTentativas();
-        codigoValidado = codigo;
-        msg('');
-        $('r-user-atual').textContent = Auth.usuario();
-        $('r-usuario').value = Auth.usuario();
-        $('r-passo1').classList.add('hidden');
-        $('r-passo2').classList.remove('hidden');
-        $('r-senha').focus();
-        return;
-      }
-      const user = $('r-usuario').value.trim(), senha = $('r-senha').value, conf = $('r-conf').value;
-      const erro = validarNovoAcesso(user, senha, conf);
-      if (erro) return msg(erro);
-      ocupado(e.target, true, 'Salvando…');
+      const login = $('r-login').value.trim();
+      if (!login) return msg('Informe seu usuário ou e-mail.');
+      ocupado(e.target, true, 'Enviando…');
       try {
-        if (!(await Auth.verificarCodigo(codigoValidado))) { resetRecuperacao(); return msg('Código expirado. Tente novamente.'); }
-        await Auth.alterar({ usuario: user, senha });
-        const novo = await Auth.novoCodigo(); // o código usado deixa de valer
-        resetRecuperacao();
-        mostrarCodigo(novo, () => { mostrar('login'); $('usuario').value = user; msg('✅ Acesso redefinido com sucesso! Entre com a nova senha.', 'ok'); });
-        msg('Seu código anterior foi usado e <b>não vale mais</b>. Guarde o novo código abaixo.', 'info');
-      } finally { ocupado(e.target, false); }
+        const email = await Nuvem.enviarRecuperacao(login);
+        if (!email) msg('Não encontramos esse usuário. Confira a digitação ou tente com o e-mail cadastrado.');
+        else msg(`📧 Se houver uma conta com esses dados, enviamos um link para <b>${esc(Nuvem.mascararEmail(email))}</b>. Abra o e-mail, crie a nova senha e depois volte aqui para entrar.`, 'ok');
+      } catch (err) { msg(Nuvem.mensagemErro(err)); }
+      finally { ocupado(e.target, false); }
     });
 
     /* ---------- início ---------- */
     (async () => {
       $('ano').textContent = new Date().getFullYear();
-      if (!Auth.disponivel()) {
-        msg('Este navegador não oferece os recursos de segurança necessários. Use o Google Chrome ou o Microsoft Edge atualizados.');
-        $('v-carregando').classList.add('hidden');
-        return;
-      }
-      await Auth.migrarLegado();
-      if (isLogged()) return entrar();
-      const cfg = loadDB().config;
-      $('hero-nome').textContent = cfg.nome;
-      document.title = 'Acesso · ' + cfg.nome;
       const motivo = new URLSearchParams(location.search).get('motivo');
-      if (motivo === 'inatividade') msg('Sua sessão foi encerrada após 30 minutos sem uso. Entre novamente.', 'info');
-      if (motivo === 'saiu') msg('Você saiu do sistema com segurança.', 'info');
-      if (motivo === 'acesso') msg('Seu acesso foi alterado. Entre com os novos dados.', 'info');
-      if (motivo) history.replaceState(null, '', location.pathname);
-      if (!Auth.configurado()) mostrar('setup');
-      else { mostrar('login'); checarBloqueio(); }
+      if (!Nuvem.iniciar()) { mostrar('semconfig'); return; }
+      try {
+        const u = await Nuvem.usuarioAtual();
+        if (u && !Nuvem.sessaoExpirada() && await Nuvem.ehDono(u.uid)) return entrarNoPainel();
+        if (u) await Nuvem.sair();
+        if (motivo === 'inatividade') msg('Sua sessão foi encerrada após 30 minutos sem uso. Entre novamente.', 'info');
+        if (motivo === 'saiu') msg('Você saiu do sistema com segurança.', 'info');
+        if (motivo) history.replaceState(null, '', location.pathname);
+        if (await Nuvem.sistemaCriado()) { mostrar('login'); return; }
+        // primeiro acesso: sugere o usuário que já era usado neste computador
+        try { const antigo = JSON.parse(localStorage.getItem('pousada_acesso_v1') || 'null'); if (antigo && antigo.usuario) $('s-usuario').value = Nuvem.normUsuario(antigo.usuario); } catch (e) {}
+        mostrar('setup');
+      } catch (err) {
+        mostrar('login');
+        msg(Nuvem.mensagemErro(err));
+      }
     })();
   })();
   </script>
