@@ -963,13 +963,18 @@
         </form>
       </section>
       <section class="card">
-        <div class="card-head"><h2>${icon('lock')} Acesso ao sistema</h2></div>
-        <form data-form="acesso" class="form-grid">
-          <label class="span2">Usuário<input name="usuario" value="${esc(c.usuario)}" required autocomplete="username"></label>
-          <label class="span2">Senha atual *<input type="password" name="atual" required autocomplete="current-password"></label>
-          <label>Nova senha<input type="password" name="nova" autocomplete="new-password" placeholder="mín. 6 caracteres"></label>
+        <div class="card-head"><h2>${icon('lock')} Acesso ao sistema</h2>${Auth.atualizadoEm() ? `<span class="muted" style="font-size:12px">Última alteração: ${new Date(Auth.atualizadoEm()).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</span>` : ''}</div>
+        ${Auth.temRecuperacao() ? '' : `<div class="form-error" style="margin-bottom:14px">${icon('alert')} Você ainda não tem um código de recuperação. Gere agora para não correr o risco de perder o acesso.</div>`}
+        <form data-form="acesso" class="form-grid" autocomplete="off">
+          <label class="span2">Usuário<input name="usuario" value="${esc(Auth.usuario())}" required autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+          <label>Nova senha<input type="password" name="nova" autocomplete="new-password" placeholder="Em branco = manter atual"></label>
           <label>Confirmar nova senha<input type="password" name="conf" autocomplete="new-password"></label>
-          <div class="span2"><button class="btn primary">Atualizar acesso</button></div>
+          <label class="span2">Senha atual (obrigatória para confirmar) *<input type="password" name="atual" required autocomplete="current-password"></label>
+          <p class="span2 hint" style="margin:0">A senha deve ter no mínimo 8 caracteres, com letras e números. Ela é guardada criptografada e nunca aparece em texto.</p>
+          <div class="span2" style="display:flex;gap:10px;flex-wrap:wrap">
+            <button type="submit" class="btn primary">Salvar alterações</button>
+            <button type="button" class="btn ghost" data-action="novo-codigo">${icon('lock')} Gerar novo código de recuperação</button>
+          </div>
         </form>
       </section>
     </div>
@@ -1025,8 +1030,8 @@
     dot.textContent = pend;
     dot.classList.toggle('hidden', !pend);
     ['#side-nome', '#top-nome'].forEach(s => ($(s).textContent = db.config.nome));
-    $('#user-nome').textContent = db.config.responsavel || db.config.usuario;
-    $('#avatar').textContent = iniciais(db.config.responsavel || db.config.usuario);
+    $('#user-nome').textContent = db.config.responsavel || Auth.usuario();
+    $('#avatar').textContent = iniciais(db.config.responsavel || Auth.usuario());
   }
 
   function render() {
@@ -1048,7 +1053,7 @@
      Ações (delegação de eventos)
      --------------------------------------------------------- */
   const ACTIONS = {
-    'logout': () => confirmar('Deseja sair do sistema?', () => { logout(); location.replace('index.html'); }, { titulo: 'Sair', botao: 'Sair' }),
+    'logout': () => confirmar('Deseja sair do sistema?', () => { logout(); location.replace('index.html?motivo=saiu'); }, { titulo: 'Sair', botao: 'Sair' }),
     'go-checkin': () => (location.hash = 'checkin'),
     'room-status': d => formStatusQuarto(d.id),
     'room-set': d => alterarStatusQuarto(d.id, d.status),
@@ -1137,16 +1142,40 @@
       Object.assign(db.config, { nome: d.nome.trim(), responsavel: d.responsavel.trim(), horaCheckin: d.horaCheckin, horaCheckout: d.horaCheckout });
       persist('Dados da pousada salvos.');
     },
-    acesso: d => {
-      if (d.atual !== db.config.senha) return toast('Senha atual incorreta.', 'error');
-      if (!d.usuario.trim()) return toast('Informe o usuário.', 'error');
-      if (d.nova || d.conf) {
-        if (d.nova.length < 6) return toast('A nova senha deve ter pelo menos 6 caracteres.', 'error');
+    acesso: async (d, form) => {
+      const novoUser = d.usuario.trim();
+      const mudouUser = novoUser !== Auth.usuario();
+      const mudouSenha = !!(d.nova || d.conf);
+      const erroU = Auth.validarUsuario(novoUser);
+      if (erroU) return toast(erroU, 'error');
+      if (!mudouUser && !mudouSenha) return toast('Nenhuma alteração para salvar. Altere o usuário ou preencha a nova senha.', 'warn');
+      if (mudouSenha) {
+        const erroS = Auth.validarSenha(d.nova, novoUser);
+        if (erroS) return toast(erroS, 'error');
         if (d.nova !== d.conf) return toast('A confirmação não confere com a nova senha.', 'error');
-        db.config.senha = d.nova;
       }
-      db.config.usuario = d.usuario.trim();
-      persist('Acesso atualizado.');
+      if (!d.atual) return toast('Digite sua senha atual para confirmar a alteração.', 'error');
+      const btn = form.querySelector('button[type=submit]');
+      btn.disabled = true; btn.textContent = 'Verificando…';
+      try {
+        if (!(await confirmarSenhaAtual(d.atual))) return;
+        await Auth.alterar({ usuario: mudouUser ? novoUser : null, senha: mudouSenha ? d.nova : null });
+        setLogged(Auth.usuario());
+        render();
+        openModal({
+          title: 'Acesso atualizado',
+          size: 'small',
+          body: `<div class="success-icon">${icon('check')}</div>
+            <p style="text-align:center;margin:0 0 10px;font-size:15px"><b>Alteração salva com sucesso!</b></p>
+            <p style="text-align:center;margin:0 0 14px;line-height:1.7">
+              ${mudouUser ? `Novo usuário: <b>${esc(novoUser)}</b><br>` : ''}
+              ${mudouSenha ? 'Sua nova senha já está valendo.' : ''}</p>
+            <p class="muted" style="font-size:13px;line-height:1.6;margin:0">A alteração ficou gravada de forma permanente e a senha anterior deixou de funcionar.
+            Use os novos dados no próximo login.</p>`,
+        });
+      } finally {
+        btn.disabled = false; btn.textContent = 'Salvar alterações';
+      }
     },
     quartos: d => {
       const novos = {};
@@ -1163,7 +1192,7 @@
   };
   content.addEventListener('submit', e => {
     const fn = FORMS[e.target.dataset.form];
-    if (fn) { e.preventDefault(); fn(Object.fromEntries(new FormData(e.target))); }
+    if (fn) { e.preventDefault(); fn(Object.fromEntries(new FormData(e.target)), e.target); }
   });
 
   /* ---------------------------------------------------------
@@ -1284,17 +1313,88 @@
       return toast(/^Esta planilha/.test(err.message) ? err.message : 'Arquivo de backup inválido ou corrompido.', 'error');
     }
     confirmar(`Restaurar o backup <b>${esc(file.name)}</b>? Os dados atuais serão substituídos. Seu usuário e senha atuais serão mantidos.`, () => {
-      const acesso = { usuario: db.config.usuario, senha: db.config.senha };
-      db = migrarDB({ hospedes: [], lancamentos: [], ...data });
-      Object.assign(db.config, acesso);
+      const novo = migrarDB({ hospedes: [], lancamentos: [], ...data });
+      delete novo.config.usuario; // backups antigos (.json) traziam a senha em texto
+      delete novo.config.senha;
+      db = novo;
       persist('Backup restaurado com sucesso.');
     }, { botao: 'Restaurar', classe: 'primary' });
   }
 
+  /* ---------------------------------------------------------
+     Segurança: senha atual, código de recuperação, inatividade
+     --------------------------------------------------------- */
+  // Confere a senha atual com bloqueio por tentativas. Se bloquear, encerra a sessão.
+  async function confirmarSenhaAtual(senha, form) {
+    if (Auth.bloqueadoAte()) { logout(); location.replace('index.html'); return false; }
+    if (await Auth.verificarSenha(senha)) { Auth.limparTentativas(); return true; }
+    const r = Auth.registrarFalha();
+    if (r.ate) { logout(); location.replace('index.html'); return false; }
+    const m = `Senha atual incorreta. Restam ${r.restantes} tentativa(s) antes do bloqueio.`;
+    form ? form.showError(m) : toast(m, 'error');
+    return false;
+  }
+
+  function mostrarCodigoRecuperacao(codigo) {
+    openModal({
+      title: 'Novo código de recuperação',
+      submitText: 'Concluir',
+      body: `
+        <p style="margin:0 0 6px;line-height:1.6">Se esquecer a senha ou o usuário, este código é a <b>única forma</b> de recuperar o acesso. Ele aparece <b>só agora</b>. O código anterior deixou de valer.</p>
+        <div class="code-box">${esc(codigo)}</div>
+        <div class="code-actions">
+          <button type="button" class="btn ghost" data-c="copiar">Copiar</button>
+          <button type="button" class="btn ghost" data-c="baixar">Baixar arquivo</button>
+        </div>
+        <ul class="code-tips">
+          <li>Anote em papel ou salve num pen drive guardado em local seguro.</li>
+          <li>Não deixe o arquivo salvo no computador da recepção.</li>
+        </ul>
+        <label class="check-row"><input type="checkbox" data-c="ok"> Já guardei meu código em local seguro</label>`,
+      onOpen: form => {
+        const ok = form.querySelector('[data-c=ok]'), concluir = form.querySelector('button[type=submit]');
+        concluir.disabled = true;
+        ok.addEventListener('change', () => (concluir.disabled = !ok.checked));
+        form.querySelector('[data-c=copiar]').addEventListener('click', async e => {
+          try { await navigator.clipboard.writeText(codigo); e.target.textContent = 'Copiado ✓'; }
+          catch (err) { e.target.textContent = 'Selecione e copie'; }
+        });
+        form.querySelector('[data-c=baixar]').addEventListener('click', () => Auth.baixarCodigo(codigo, Auth.usuario(), db.config.nome));
+        form.querySelector('.modal-foot [data-close]').classList.add('hidden');
+      },
+      onSubmit: () => { render(); toast('Código de recuperação atualizado.'); },
+    });
+  }
+
+  ACTIONS['novo-codigo'] = () => openModal({
+    title: 'Gerar novo código de recuperação',
+    size: 'small',
+    submitText: 'Gerar código',
+    body: `<p style="margin:0 0 14px;line-height:1.6">Um novo código será criado e o código anterior <b>deixará de funcionar</b>. Confirme com sua senha atual.</p>
+      <div class="form-grid"><label class="span2">Senha atual<input type="password" name="atual" autocomplete="current-password" required></label></div>`,
+    onSubmit: (d, form) => {
+      const btn = form.querySelector('button[type=submit]');
+      btn.disabled = true; btn.textContent = 'Verificando…';
+      (async () => {
+        if (await confirmarSenhaAtual(d.atual, form)) mostrarCodigoRecuperacao(await Auth.novoCodigo());
+        else if (document.body.contains(btn)) { btn.disabled = false; btn.textContent = 'Gerar código'; }
+      })();
+      return false;
+    },
+  });
+
+  // Encerra a sessão após 30 minutos sem uso
+  let ultimoToque = 0;
+  ['click', 'keydown', 'mousemove', 'scroll', 'touchstart'].forEach(ev => document.addEventListener(ev, () => {
+    const agora = Date.now();
+    if (agora - ultimoToque > 15000) { ultimoToque = agora; renovarSessao(); }
+  }, { passive: true, capture: true }));
+  setInterval(() => { if (!isLogged()) { logout(); location.replace('index.html?motivo=inatividade'); } }, 15000);
+
   // Sincroniza se o sistema estiver aberto em outra aba
   window.addEventListener('storage', e => {
     if (e.key === DB_KEY && e.newValue) { db = JSON.parse(e.newValue); if (!modalRoot.innerHTML) render(); }
-    if (e.key === AUTH_KEY && !isLogged()) location.replace('index.html');
+    if (e.key === ACESSO_KEY) { if (!Auth.configurado()) location.replace('index.html'); else if (!modalRoot.innerHTML) render(); }
   });
 
   render();

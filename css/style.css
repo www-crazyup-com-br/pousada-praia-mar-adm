@@ -76,7 +76,32 @@ svg.ic { width: 18px; height: 18px; flex-shrink: 0; stroke: currentColor; fill: 
 .login-row label { display: flex; align-items: center; gap: 6px; font-weight: 400; margin: 0; cursor: pointer; }
 .login-error { background: var(--red-soft); color: #b91c1c; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; display: none; }
 .login-error.show { display: block; }
-.login-hint { margin-top: 22px; font-size: 12px; color: var(--muted); text-align: center; background: var(--gray-soft); padding: 10px; border-radius: 8px; }
+.login-card .view h2 { margin-top: 4px; }
+.login-msg { padding: 11px 13px; border-radius: 10px; font-size: 13px; margin-bottom: 18px; line-height: 1.5; }
+.login-msg.error { background: var(--red-soft); color: #b91c1c; }
+.login-msg.info { background: var(--blue-soft); color: #1e40af; }
+.login-msg.ok { background: var(--green-soft); color: #0f6b35; }
+.login-foot { margin: 18px 0 0; font-size: 12px; color: var(--muted); text-align: center; line-height: 1.5; }
+.pill { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; padding: 4px 10px; border-radius: 99px; background: var(--blue-soft); color: #1d4ed8; margin-bottom: 10px; }
+.pill.orange { background: var(--orange-soft); color: #b45309; }
+.pill.green { background: var(--green-soft); color: #0f6b35; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--blue); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.check-row { display: flex !important; align-items: center; gap: 8px; font-size: 13px; font-weight: 400 !important; color: var(--muted); margin: 0 0 18px !important; cursor: pointer; }
+.pw-meter { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 8px; }
+.pw-meter i { height: 5px; border-radius: 99px; background: var(--border); transition: background .2s; }
+.pw-label { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); min-height: 16px; }
+.code-input { font-family: Consolas, "Courier New", monospace !important; letter-spacing: 2px; text-transform: uppercase; font-size: 17px !important; text-align: center; }
+.code-box { font-family: Consolas, "Courier New", monospace; font-size: 24px; font-weight: 700; letter-spacing: 3px; text-align: center; padding: 18px 10px; border-radius: 12px; background: var(--navy); color: #fbbf24; margin: 6px 0 12px; user-select: all; word-break: break-all; }
+.code-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.code-tips { margin: 0 0 16px; padding-left: 18px; font-size: 13px; color: var(--muted); line-height: 1.6; }
+.user-reveal { color: var(--blue); font-size: 16px; }
+.help { margin-top: 18px; font-size: 13px; color: var(--muted); background: var(--gray-soft); border-radius: 10px; padding: 10px 14px; }
+.help summary { cursor: pointer; font-weight: 600; color: var(--text); }
+.help p { margin: 8px 0 0; line-height: 1.6; }
+.sub code { background: var(--gray-soft); padding: 1px 6px; border-radius: 5px; font-size: 12px; }
+.success-icon { width: 64px; height: 64px; border-radius: 50%; background: var(--green-soft); color: var(--green); display: grid; place-items: center; margin: 4px auto 14px; }
+.success-icon svg { width: 34px; height: 34px; stroke-width: 2.5; }
 
 /* ---------------- BRAND ---------------- */
 .brand { display: flex; align-items: center; gap: 12px; }

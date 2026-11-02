@@ -2,7 +2,6 @@
    Camada de dados (localStorage) + utilitários compartilhados
    ========================================================= */
 const DB_KEY = 'pousada_db_v1';
-const AUTH_KEY = 'pousada_auth';
 
 /* ---------- Datas (sempre no formato ISO local: AAAA-MM-DD) ---------- */
 function pad(n) { return String(n).padStart(2, '0'); }
@@ -21,14 +20,7 @@ const NOMES_QUARTOS = { q1: 'Baixú', q2: 'Auê', q3: 'Maian', q4: 'Hayô', q5: 
 /* ---------- Tipos de quarto ---------- */
 const TIPOS_QUARTO = { 'Standard': 'STD', 'Luxo': 'LUX', 'Suíte': 'SUI', 'Família': 'FAM' };
 
-/* ---------- Sessão ---------- */
-function isLogged() { return !!(sessionStorage.getItem(AUTH_KEY) || localStorage.getItem(AUTH_KEY)); }
-function setLogged(user, remember) {
-  const v = JSON.stringify({ user, at: Date.now() });
-  sessionStorage.setItem(AUTH_KEY, v);
-  if (remember) localStorage.setItem(AUTH_KEY, v);
-}
-function logout() { sessionStorage.removeItem(AUTH_KEY); localStorage.removeItem(AUTH_KEY); }
+/* Sessão e credenciais: ver js/auth.js */
 
 /* ---------- Persistência ---------- */
 function loadDB() {
@@ -158,7 +150,7 @@ function seedDB() {
 
   return {
     versao: 2,
-    config: { nome: NOME_POUSADA, responsavel: 'Administrador', usuario: 'admin', senha: 'admin123', horaCheckin: '14:00', horaCheckout: '12:00' },
+    config: { nome: NOME_POUSADA, responsavel: 'Administrador', horaCheckin: '14:00', horaCheckout: '12:00' },
     quartos, hospedes, reservas, lancamentos,
   };
 }
