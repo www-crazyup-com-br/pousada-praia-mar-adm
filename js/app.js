@@ -991,10 +991,11 @@
 
     <section class="card">
       <div class="card-head"><h2>${icon('download')} Backup dos dados</h2></div>
-      <p class="muted" style="margin-top:0">Os dados ficam salvos neste navegador. Faça backups periódicos para não perdê-los (ex.: ao limpar o histórico do navegador ou trocar de computador).</p>
+      <p class="muted" style="margin-top:0">Os dados ficam salvos neste navegador. Faça backups periódicos para não perdê-los (ex.: ao limpar o histórico do navegador ou trocar de computador).<br>
+      O backup é uma <b>planilha do Excel</b> com abas de Quartos, Hóspedes, Reservas e Financeiro. Você pode abrir e consultar normalmente. Para recuperar os dados no sistema, use <b>Restaurar backup</b> com o mesmo arquivo.</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="btn primary" data-action="backup">${icon('download')} Baixar backup (.json)</button>
-        <label class="btn ghost" style="cursor:pointer">${icon('upload')} Restaurar backup<input type="file" accept=".json,application/json" data-import hidden></label>
+        <button class="btn primary" data-action="backup">${icon('download')} Baixar backup (planilha Excel)</button>
+        <label class="btn ghost" style="cursor:pointer">${icon('upload')} Restaurar backup<input type="file" accept=".xlsx,.json" data-import hidden></label>
         <button class="btn soft-red" data-action="reset">${icon('trash')} Restaurar dados de demonstração</button>
         <button class="btn soft-red" data-action="zerar">${icon('ban')} Começar do zero</button>
       </div>
@@ -1089,8 +1090,9 @@
     'export-csv': () => exportarCSV(),
     'print': () => window.print(),
     'backup': () => {
-      baixar(`backup-pousada-${todayISO()}.json`, JSON.stringify(db, null, 2), 'application/json');
-      toast('Backup baixado.');
+      const slug = db.config.nome.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'pousada';
+      baixar(`backup-${slug}-${todayISO()}.xlsx`, gerarBackupXlsx());
+      toast('Backup baixado em planilha do Excel.');
     },
     'reset': () => confirmar('Substituir todos os dados atuais pelos dados de demonstração? <b>Esta ação não pode ser desfeita.</b>', () => {
       const cfg = db.config; db = seedDB(); db.config = cfg; persist('Dados de demonstração restaurados.');
@@ -1168,7 +1170,7 @@
      Exportação / importação
      --------------------------------------------------------- */
   function baixar(nome, conteudo, tipo) {
-    const blob = new Blob([conteudo], { type: tipo });
+    const blob = conteudo instanceof Blob ? conteudo : new Blob([conteudo], { type: tipo });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = nome;
     document.body.appendChild(a); a.click(); a.remove();
@@ -1187,24 +1189,106 @@
     toast('Planilha de reservas exportada.');
   }
 
-  function importarBackup(input) {
+  /* ---------- Backup em planilha Excel ----------
+     As abas visíveis (Resumo, Quartos, Hóspedes, Reservas, Financeiro) são para leitura.
+     A aba oculta "_sistema" guarda uma cópia exata dos dados, usada na restauração.
+     Usuário e senha NÃO entram no backup. */
+  const ABA_SISTEMA = '_sistema';
+  const MARCA_BACKUP = 'POUSADA_BACKUP_V1';
+
+  function gerarBackupXlsx() {
+    const agora = new Date();
+    const moeda = v => ({ v: Math.round(num(v) * 100) / 100, moeda: true });
+    const soma = tipo => db.lancamentos.filter(l => l.tipo === tipo).reduce((s, l) => s + num(l.valor), 0);
+    const porData = (a, b) => b.localeCompare(a);
+
+    // cópia dos dados sem as credenciais, dividida em pedaços (limite de texto por célula no Excel)
+    const copia = JSON.parse(JSON.stringify(db));
+    delete copia.config.usuario;
+    delete copia.config.senha;
+    const json = JSON.stringify(copia);
+    const pedacos = [];
+    for (let i = 0; i < json.length;) {
+      let fim = Math.min(i + 30000, json.length);
+      const cc = json.charCodeAt(fim - 1);
+      if (fim < json.length && cc >= 0xD800 && cc <= 0xDBFF) fim--; // não separar emojis ao meio
+      pedacos.push([json.slice(i, fim)]);
+      i = fim;
+    }
+
+    return Xlsx.gerarXlsx([
+      {
+        nome: 'Resumo', cabecalho: false, larguras: [28, 70],
+        linhas: [
+          [{ v: `Backup · ${db.config.nome}`, titulo: true }],
+          [],
+          ['Data do backup', `${fmtDate(toISO(agora))} às ${pad(agora.getHours())}:${pad(agora.getMinutes())}`],
+          ['Quartos', db.quartos.length],
+          ['Hóspedes cadastrados', db.hospedes.length],
+          ['Reservas ativas', db.reservas.filter(ativa).length],
+          ['Reservas no total', db.reservas.length],
+          ['Total de receitas', moeda(soma('receita'))],
+          ['Total de despesas', moeda(soma('despesa'))],
+          ['Saldo', moeda(soma('receita') - soma('despesa'))],
+          [],
+          ['Como restaurar', 'No sistema, vá em Configurações → Restaurar backup e escolha este arquivo.'],
+          ['Atenção', 'Alterações feitas nesta planilha NÃO são levadas para o sistema ao restaurar.'],
+        ],
+      },
+      {
+        nome: 'Quartos', larguras: [18, 14, 12, 14, 16],
+        linhas: [['Quarto', 'Tipo', 'Capacidade', 'Diária', 'Status atual'],
+          ...db.quartos.map(q => [q.numero, q.tipo, q.capacidade, moeda(q.diaria), ROOM_STATUS[q.status]?.label || q.status])],
+      },
+      {
+        nome: 'Hóspedes', larguras: [28, 18, 18, 30, 22, 10, 40],
+        linhas: [['Nome', 'CPF / Documento', 'Telefone', 'E-mail', 'Cidade', 'Estadias', 'Observações'],
+          ...[...db.hospedes].sort((a, b) => a.nome.localeCompare(b.nome)).map(h => [h.nome, h.cpf, h.telefone, h.email, h.cidade,
+            db.reservas.filter(r => r.hospedeId === h.id && r.status !== 'cancelada').length, h.obs])],
+      },
+      {
+        nome: 'Reservas', larguras: [26, 18, 14, 12, 12, 9, 9, 13, 14, 13, 40],
+        linhas: [['Hóspede', 'Telefone', 'Quarto', 'Entrada', 'Saída', 'Diárias', 'Pessoas', 'Diária', 'Valor total', 'Status', 'Observações'],
+          ...[...db.reservas].sort((a, b) => porData(a.entrada, b.entrada)).map(r => {
+            const q = getQuarto(r.quartoId), h = getHospede(r.hospedeId);
+            return [h?.nome || '(removido)', h?.telefone, q?.numero, fmtDate(r.entrada), fmtDate(r.saida), noites(r), num(r.pessoas),
+              moeda(r.diaria), moeda(valorReserva(r)), RES_STATUS[r.status]?.label || r.status, r.obs];
+          })],
+      },
+      {
+        nome: 'Financeiro', larguras: [12, 10, 42, 20, 18, 14],
+        linhas: [['Data', 'Tipo', 'Descrição', 'Categoria', 'Pagamento', 'Valor'],
+          ...[...db.lancamentos].sort((a, b) => porData(a.data, b.data)).map(l =>
+            [fmtDate(l.data), l.tipo === 'receita' ? 'Receita' : 'Despesa', l.descricao, l.categoria, l.forma, moeda(l.valor)])],
+      },
+      { nome: ABA_SISTEMA, oculta: true, cabecalho: false, linhas: [[MARCA_BACKUP], ...pedacos] },
+    ]);
+  }
+
+  async function lerArquivoBackup(file) {
+    if (/\.json$/i.test(file.name)) return JSON.parse(await file.text()); // backups antigos
+    const valores = await Xlsx.lerAbaXlsx(await file.arrayBuffer(), ABA_SISTEMA);
+    if (!valores || valores[0] !== MARCA_BACKUP) throw new Error('Esta planilha não é um backup gerado pelo sistema.');
+    return JSON.parse(valores.slice(1).join(''));
+  }
+
+  async function importarBackup(input) {
     const file = input.files[0];
+    input.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const data = JSON.parse(reader.result);
-        if (!data || !Array.isArray(data.quartos) || !Array.isArray(data.reservas) || !data.config) throw new Error('formato');
-        confirmar(`Restaurar o backup <b>${esc(file.name)}</b>? Os dados atuais serão substituídos.`, () => {
-          db = migrarDB({ hospedes: [], lancamentos: [], ...data });
-          persist('Backup restaurado com sucesso.');
-        }, { botao: 'Restaurar', classe: 'primary' });
-      } catch (err) {
-        toast('Arquivo de backup inválido.', 'error');
-      }
-      input.value = '';
-    };
-    reader.readAsText(file);
+    let data;
+    try {
+      data = await lerArquivoBackup(file);
+      if (!data || !Array.isArray(data.quartos) || !Array.isArray(data.reservas) || !data.config) throw new Error('formato');
+    } catch (err) {
+      return toast(/^Esta planilha/.test(err.message) ? err.message : 'Arquivo de backup inválido ou corrompido.', 'error');
+    }
+    confirmar(`Restaurar o backup <b>${esc(file.name)}</b>? Os dados atuais serão substituídos. Seu usuário e senha atuais serão mantidos.`, () => {
+      const acesso = { usuario: db.config.usuario, senha: db.config.senha };
+      db = migrarDB({ hospedes: [], lancamentos: [], ...data });
+      Object.assign(db.config, acesso);
+      persist('Backup restaurado com sucesso.');
+    }, { botao: 'Restaurar', classe: 'primary' });
   }
 
   // Sincroniza se o sistema estiver aberto em outra aba

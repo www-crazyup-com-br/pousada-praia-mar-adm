@@ -18,7 +18,7 @@ Abra o arquivo `index.html` no navegador (Chrome ou Edge). Não é preciso insta
 - **Check-in / Check-out**: cobrança com extras e desconto, com lançamento automático no financeiro
 - **Financeiro**: receitas, despesas e saldo do mês
 - **Relatórios**: ocupação, diária média (ADR), RevPAR, gráficos de 6 meses e exportação em CSV
-- **Configurações**: dados da pousada, quartos, senha e backup
+- **Configurações**: dados da pousada, quartos, senha e backup em planilha do Excel (.xlsx)
 
 ## Estrutura
 
@@ -27,12 +27,13 @@ index.html      tela de login
 painel.html     painel administrativo
 css/style.css   estilos
 js/data.js      armazenamento (localStorage) e dados iniciais
+js/xlsx.js      geração e leitura das planilhas de backup (.xlsx)
 js/app.js       telas e regras do sistema
 img/logo.jpg    logo da pousada
 ```
 
 ## Importante
 
-Os dados ficam salvos **no navegador** de quem usa (localStorage). Eles não são compartilhados entre computadores e somem se o histórico do navegador for limpo. Use **Configurações → Baixar backup** com frequência.
+Os dados ficam salvos **no navegador** de quem usa (localStorage). Eles não são compartilhados entre computadores e somem se o histórico do navegador for limpo. Use **Configurações → Baixar backup** com frequência. O backup é uma planilha do Excel que pode ser aberta e consultada normalmente. Para recuperar os dados, use **Restaurar backup** com o mesmo arquivo.
 
 O login protege só contra acesso casual. Ele não é uma camada de segurança real, porque não existe servidor.
