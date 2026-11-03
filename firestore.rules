@@ -39,6 +39,48 @@ service cloud.firestore {
     match /reservas/{id}        { allow read, write: if ehDono(); }
     match /lancamentos/{id}     { allow read, write: if ehDono(); }
 
+    // Pedidos de reserva feitos pelo site. Qualquer visitante pode CRIAR um pedido
+    // (com os campos conferidos abaixo); só o administrador lê, altera ou apaga.
+    match /pedidos_site/{codigo} {
+      allow create: if pedidoValido(codigo);
+      allow read, update, delete: if ehDono();
+    }
+
+    function texto(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function inteiro(v, min, max) { return v is int && v >= min && v <= max; }
+    function valor(v) { return v is number && v >= 0 && v <= 200000; }
+    function data(v) { return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
+
+    function pedidoValido(codigo) {
+      let p = request.resource.data;
+      let campos = ['codigo', 'status', 'quarto', 'quartoNome', 'inicio', 'fim', 'noites', 'adultos', 'criancas',
+                    'extras', 'pagamento', 'total', 'pagoAgora', 'restante', 'desconto', 'hospede', 'criadaEm', 'recebidoEm'];
+      return p.keys().hasOnly(campos) && p.keys().hasAll(campos)
+        && codigo.matches('^PM[A-Z0-9]{6}$') && p.codigo == codigo
+        && p.status == 'aguardando-pagamento'
+        && p.quarto in ['baixu', 'aue', 'maion', 'hayo', 'hahau', 'angoro']
+        && texto(p.quartoNome, 1, 60)
+        && data(p.inicio) && data(p.fim) && p.fim > p.inicio
+        && inteiro(p.noites, 1, 30)
+        && inteiro(p.adultos, 1, 5) && inteiro(p.criancas, 0, 4) && p.adultos + p.criancas <= 5
+        && p.extras is list && p.extras.size() <= 10
+        && p.pagamento in ['pix-sinal', 'pix-total', 'cartao']
+        && valor(p.total) && p.total > 0 && valor(p.pagoAgora) && valor(p.restante) && valor(p.desconto)
+        && hospedeValido(p.hospede)
+        && texto(p.criadaEm, 10, 40)
+        && p.recebidoEm == request.time;
+    }
+
+    function hospedeValido(h) {
+      return h is map
+        && h.keys().hasOnly(['nome', 'email', 'telefone', 'cpf', 'cidade', 'chegada', 'ocasiao', 'obs'])
+        && h.keys().hasAll(['nome', 'email', 'telefone'])
+        && texto(h.nome, 3, 120) && texto(h.email, 5, 120) && texto(h.telefone, 8, 30)
+        && texto(h.get('cpf', ''), 0, 20) && texto(h.get('cidade', ''), 0, 80)
+        && texto(h.get('chegada', ''), 0, 60) && texto(h.get('ocasiao', ''), 0, 60)
+        && texto(h.get('obs', ''), 0, 1000);
+    }
+
     // Qualquer outra coisa: negado
     match /{caminho=**} { allow read, write: if false; }
   }
