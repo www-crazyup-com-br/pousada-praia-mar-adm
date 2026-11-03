@@ -1,6 +1,6 @@
 # Pousada Praia Mar · Sistema Administrativo
 
-Painel de controle para administrar os 6 quartos da Pousada Praia Mar (Baixú, Auê, Maian, Hayô, Hahâu e Angorô).
+Painel de controle para administrar os 6 quartos da Pousada Praia Mar (Baixú, Auê, Maion, Hayô, Hahâu e Angorró).
 Funciona no computador e no celular com o mesmo login. Os dados ficam na nuvem (Firebase) e são sincronizados em tempo real.
 
 ## Como usar

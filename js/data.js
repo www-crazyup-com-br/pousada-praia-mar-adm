@@ -15,7 +15,9 @@ function uid() { return Date.now().toString(36) + Math.random().toString(36).sli
 
 /* ---------- Identidade da pousada ---------- */
 const NOME_POUSADA = 'Pousada Praia Mar';
-const NOMES_QUARTOS = { q1: 'Baixú', q2: 'Auê', q3: 'Maian', q4: 'Hayô', q5: 'Hahâu', q6: 'Angorô' };
+const NOMES_QUARTOS = { q1: 'Baixú', q2: 'Auê', q3: 'Maion', q4: 'Hayô', q5: 'Hahâu', q6: 'Angorró' };
+// Grafias usadas antes de alinhar os nomes com o site
+const NOMES_ANTIGOS = { q3: 'Maian', q6: 'Angorô' };
 
 /* ---------- Tipos de quarto ---------- */
 const TIPOS_QUARTO = { 'Standard': 'STD', 'Luxo': 'LUX', 'Suíte': 'SUI', 'Família': 'FAM' };
@@ -50,7 +52,21 @@ function migrarDB(db) {
     db.versao = 2;
     saveDB(db);
   }
+  corrigirNomesQuartos(db);
   return db;
+}
+/* Troca a grafia antiga dos quartos (Maian, Angorô) pela do site (Maion, Angorró).
+   Devolve true se algo mudou, para o chamador salvar. */
+function corrigirNomesQuartos(db) {
+  let mudou = false;
+  (db.quartos || []).forEach(q => {
+    const novo = NOMES_QUARTOS[q.id];
+    if (!NOMES_ANTIGOS[q.id] || q.numero !== NOMES_ANTIGOS[q.id]) return;
+    (db.lancamentos || []).forEach(l => { if (l.descricao) l.descricao = l.descricao.replace('Quarto ' + q.numero, 'Quarto ' + novo); });
+    q.numero = novo;
+    mudou = true;
+  });
+  return mudou;
 }
 function saveDB(db) { localStorage.setItem(DB_KEY, JSON.stringify(db)); }
 

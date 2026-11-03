@@ -1429,7 +1429,9 @@
         toast(escolha.enviouLocal ? 'Dados enviados para a nuvem com sucesso!' : 'Tudo pronto! Bom trabalho.');
       } else {
         ['quartos', 'hospedes', 'reservas', 'lancamentos'].forEach(k => (dados[k] = dados[k] || []));
+        const renomeou = corrigirNomesQuartos(dados);
         db = migrarDB(dados);
+        if (renomeou) persist('Nomes dos quartos atualizados: Maion e Angorró.');
       }
 
       render();
