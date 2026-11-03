@@ -272,8 +272,12 @@ const Nuvem = (() => {
     fs.doc('pedidos_site/' + codigo).update({ ...campos, tratadoEm: firebase.firestore.FieldValue.serverTimestamp() });
   const apagarPedido = codigo => fs.doc('pedidos_site/' + codigo).delete();
 
+  // Datas ocupadas (só quarto + datas) que o calendário do site lê
+  const publicarOcupacao = ocupado =>
+    fs.doc('publico/ocupacao').set({ ocupado, atualizadoEm: firebase.firestore.FieldValue.serverTimestamp() });
+
   return {
-    ouvirPedidos, marcarPedido, apagarPedido,
+    ouvirPedidos, marcarPedido, apagarPedido, publicarOcupacao,
     configurado, iniciar, mensagemErro, validarUsuario, validarSenha, forcaSenha, mascararEmail, pareceEmail, normUsuario,
     usuarioAtual, ehDono, sistemaCriado, entrar, criarAdministrador, enviarRecuperacao, sair, dadosUsuario, alterarAcesso,
     marcarAtividade, sessaoExpirada, carregarDados, salvar, ouvir, aoMudarStatus, emulador,

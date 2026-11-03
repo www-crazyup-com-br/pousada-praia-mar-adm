@@ -8,6 +8,8 @@
   let renderPendente = false;
   let pedidos = [];          // pedidos de reserva feitos pelo site (pedidos_site), em tempo real
   let pedidosErro = null;
+  let pedidosProntos = false; // já recebeu a primeira lista (ou erro) da nuvem
+  let ocupacaoPublicada = null;
   const $ = sel => document.querySelector(sel);
   const content = $('#content');
   const modalRoot = $('#modal-root');
@@ -742,6 +744,23 @@
   const extrasPedido = p => (p.extras || []).reduce((s, e) => s + num(e.valor), 0);
   const reservaDoPedido = p => db.reservas.find(r => r.pedidoSite === p.codigo);
 
+  /* Publica para o calendário do site as datas ocupadas de cada quarto: reservas ativas
+     e pedidos do site ainda aguardando aprovação. Só quarto e datas, sem dados do hóspede.
+     Grava apenas quando algo mudou. */
+  const SITE_DO_QUARTO = Object.fromEntries(Object.entries(QUARTO_DO_SITE).map(([site, painel]) => [painel, site]));
+  function publicarOcupacao() {
+    if (!db || !pedidosProntos) return;
+    const t = todayISO();
+    const ocupado = [
+      ...db.reservas.filter(r => ativa(r) && r.saida > t).map(r => ({ quarto: SITE_DO_QUARTO[r.quartoId], inicio: r.entrada, fim: r.saida })),
+      ...pedidosPendentes().filter(p => p.fim > t && !reservaDoPedido(p)).map(p => ({ quarto: p.quarto, inicio: p.inicio, fim: p.fim })),
+    ].filter(o => o.quarto).sort((a, b) => (a.quarto + a.inicio).localeCompare(b.quarto + b.inicio));
+    const json = JSON.stringify(ocupado);
+    if (json === ocupacaoPublicada) return;
+    ocupacaoPublicada = json;
+    Nuvem.publicarOcupacao(ocupado).catch(err => { ocupacaoPublicada = null; console.warn('Não foi possível publicar as datas ocupadas:', err); });
+  }
+
   // Hóspedes já cadastrados com o mesmo e-mail, CPF ou telefone do pedido
   function hospedesParecidos(h) {
     const email = String(h.email || '').trim().toLowerCase(), cpf = soDigitos(h.cpf), tel = soDigitos(h.telefone).slice(-8);
@@ -1228,6 +1247,7 @@
     renderNav();
     content.innerHTML = PAGES[p].render();
     document.title = `${PAGES[p].title} · ${db.config.nome}`;
+    publicarOcupacao(); // toda mudança de dados passa por aqui; só grava se as datas mudaram
   }
 
   window.addEventListener('hashchange', () => { render(); content.scrollTop = 0; fecharMenu(); });
@@ -1639,12 +1659,12 @@
       // Pedidos do site em tempo real; avisa quando chega um novo
       let vistos = null;
       Nuvem.ouvirPedidos(lista => {
-        pedidos = lista; pedidosErro = null;
+        pedidos = lista; pedidosErro = null; pedidosProntos = true;
         const novos = pedidosPendentes().filter(p => vistos && !vistos.has(p.codigo));
         vistos = new Set(lista.map(p => p.codigo));
         novos.forEach(p => toast(`Nova reserva pelo site: ${p.hospede?.nome || p.codigo}`));
         if (modalRoot.innerHTML) renderPendente = true; else render();
-      }, err => { pedidosErro = err; render(); });
+      }, err => { pedidosErro = err; pedidosProntos = true; render(); });
     } catch (err) {
       document.body.classList.add('carregando');
       texto.innerHTML = 'Não foi possível carregar os dados.<br><small>' + esc(Nuvem.mensagemErro(err)) + '</small><br><button class="btn primary" style="margin-top:14px" onclick="location.reload()">Tentar novamente</button>';

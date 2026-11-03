@@ -39,6 +39,13 @@ service cloud.firestore {
     match /reservas/{id}        { allow read, write: if ehDono(); }
     match /lancamentos/{id}     { allow read, write: if ehDono(); }
 
+    // Datas ocupadas por quarto, para o calendário do site. Só quarto + datas,
+    // sem nenhum dado de hóspede. Qualquer um lê; só o administrador grava.
+    match /publico/ocupacao {
+      allow get: if true;
+      allow write: if ehDono();
+    }
+
     // Pedidos de reserva feitos pelo site. Qualquer visitante pode CRIAR um pedido
     // (com os campos conferidos abaixo); só o administrador lê, altera ou apaga.
     match /pedidos_site/{codigo} {
