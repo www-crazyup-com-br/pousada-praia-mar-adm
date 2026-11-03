@@ -173,6 +173,18 @@
       r.entrada < saida && entrada < r.saida);
   }
 
+  // Capacidade e diária por pessoa de cada quarto seguem o site (js/config.js). Devolve true se mudou algo.
+  function sincronizarQuartosComSite() {
+    let mudou = false;
+    db.quartos.forEach(q => {
+      const s = Tarifas.quartoSite(q.id);
+      if (!s) return;
+      if (q.capacidade !== s.capacidade) { q.capacidade = s.capacidade; mudou = true; }
+      if (num(q.diaria) !== s.preco) { q.diaria = s.preco; mudou = true; }
+    });
+    return mudou;
+  }
+
   function hospedagemAtual(quartoId) { return db.reservas.find(r => r.quartoId === quartoId && r.status === 'checkin'); }
   function proximaReserva(quartoId) {
     return db.reservas.filter(r => r.quartoId === quartoId && r.status === 'reservada').sort((a, b) => a.entrada.localeCompare(b.entrada))[0];
@@ -310,6 +322,10 @@
     const saida = r?.saida || addDays(entrada, 1);
     const hospOpts = [...db.hospedes].sort((a, b) => a.nome.localeCompare(b.nome))
       .map(h => `<option value="${h.id}" ${h.id === r?.hospedeId ? 'selected' : ''}>${esc(h.nome)}</option>`).join('');
+    const adultos = r ? (r.adultos ?? r.pessoas ?? 2) : 2, criancas = r?.criancas ?? 0;
+    // Nova reserva: diária calculada pela tarifa do site. Ao editar, mantém o valor salvo
+    // até mudar quarto, datas ou hóspedes.
+    const tarifa = { auto: !r, calc: null };
 
     openModal({
       title: r ? 'Editar reserva' : 'Nova reserva',
@@ -333,29 +349,53 @@
               ${db.quartos.map(q => `<option value="${q.id}" ${q.id === quartoId ? 'selected' : ''}>${q.numero} · ${esc(q.tipo)} (até ${q.capacidade} pessoas)</option>`).join('')}
             </select>
           </label>
-          <label>Nº de pessoas<input type="number" name="pessoas" min="1" value="${r?.pessoas || 2}" required></label>
+          <label>Adultos (${Tarifas.idadeGratis + 1}+ anos, pagam)<input type="number" name="adultos" min="1" value="${adultos}" required></label>
+          <label>Crianças até ${Tarifas.idadeGratis} anos (grátis)<input type="number" name="criancas" min="0" value="${criancas}"></label>
           <label>Data de entrada<input type="date" name="entrada" value="${entrada}" required></label>
           <label>Data de saída<input type="date" name="saida" value="${saida}" required></label>
           <label>Previsão de chegada<input type="time" name="hora" value="${r?.hora || db.config.horaCheckin}"></label>
-          <label>Valor da diária (R$)<input type="number" step="0.01" min="0" name="diaria" value="${r ? num(r.diaria) : getQuarto(quartoId).diaria}" required></label>
+          <label>Valor da diária do quarto (R$)<input type="number" step="0.01" min="0" name="diaria" value="${r ? Math.round(num(r.diaria) * 100) / 100 : ''}"></label>
           <label class="span2">Observações<textarea name="obs" placeholder="Pedidos especiais, forma de reserva, etc.">${esc(r?.obs || '')}</textarea></label>
           <div class="span2 total-box"><span data-noites>—</span><b data-total>—</b></div>
+          <p class="span2 muted hidden" style="font-size:13px;margin:0" data-aviso></p>
           <div class="span2 hidden" data-conflito></div>
         </div>`,
       onOpen: form => {
         const sel = form.elements.hospedeId, novo = form.querySelector('[data-novo]');
         sel.addEventListener('change', () => novo.classList.toggle('hidden', sel.value !== '__novo'));
-        form.elements.quartoId.addEventListener('change', () => { form.elements.diaria.value = getQuarto(form.elements.quartoId.value).diaria; });
         form.elements.entrada.addEventListener('change', () => {
           if (form.elements.saida.value <= form.elements.entrada.value) form.elements.saida.value = addDays(form.elements.entrada.value, 1);
         });
+        // Mudou quarto, datas ou hóspedes: volta a calcular pela tarifa do site.
+        // Digitou a diária: passa a valer o valor informado (botão "Recalcular" volta ao automático).
+        ['quartoId', 'entrada', 'saida', 'adultos', 'criancas'].forEach(n => form.elements[n].addEventListener('input', () => (tarifa.auto = true)));
+        form.elements.quartoId.addEventListener('change', () => (tarifa.auto = true));
+        form.elements.diaria.addEventListener('input', () => (tarifa.auto = false));
+        form.addEventListener('click', e => { if (e.target.closest('[data-recalc]')) { e.preventDefault(); tarifa.auto = true; upd(); } });
         const upd = () => {
           const d = Object.fromEntries(new FormData(form));
-          const box = form.querySelector('[data-conflito]');
+          const box = form.querySelector('[data-conflito]'), aviso = form.querySelector('[data-aviso]');
+          aviso.classList.add('hidden');
           if (d.entrada && d.saida && d.saida > d.entrada) {
             const n = diffDays(d.entrada, d.saida);
-            form.querySelector('[data-noites]').textContent = `${n} diária${n > 1 ? 's' : ''} × ${fmtMoney(d.diaria)}`;
-            form.querySelector('[data-total]').textContent = fmtMoney(n * num(d.diaria));
+            const ad = Math.max(0, parseInt(d.adultos) || 0), cr = Math.max(0, parseInt(d.criancas) || 0);
+            const t = tarifa.calc = Tarifas.calcular(getQuarto(d.quartoId), d.entrada, d.saida, ad);
+            const avisos = [];
+            if (t.semPreco.length) avisos.push(`O site ainda não tem preço para ${t.semPreco.length} noite(s) a partir de ${fmtShort(t.semPreco[0])}: informe a diária combinada.`);
+            if (n < t.minNoites) avisos.push(`No site, a estadia mínima${t.motivo ? ` no período ${esc(t.motivo)}` : ''} é de ${t.minNoites} noites.`);
+            if (tarifa.auto && !t.semPreco.length) {
+              form.elements.diaria.value = Math.round((t.total / n) * 100) / 100;
+              form.querySelector('[data-noites]').innerHTML = t.faixas.map(f =>
+                `${f.noites} diária${f.noites > 1 ? 's' : ''}${f.nome ? ' ' + esc(f.nome) : ''} × ${ad} adulto${ad > 1 ? 's' : ''} (${fmtMoney(f.preco)} por pessoa)`).join('<br>')
+                + (cr ? `<br>${cr} criança${cr > 1 ? 's' : ''} até ${Tarifas.idadeGratis} anos: grátis` : '');
+              form.querySelector('[data-total]').textContent = fmtMoney(t.total);
+            } else {
+              if (tarifa.auto) form.elements.diaria.value = '';
+              form.querySelector('[data-noites]').innerHTML = `${n} diária${n > 1 ? 's' : ''} × ${fmtMoney(d.diaria)} (valor informado)`
+                + (t.semPreco.length ? '' : ` · <a class="link" href="#" data-recalc>Calcular pela tarifa do site</a>`);
+              form.querySelector('[data-total]').textContent = fmtMoney(n * num(d.diaria));
+            }
+            if (avisos.length) { aviso.innerHTML = icon('alert') + ' ' + avisos.join(' '); aviso.classList.remove('hidden'); }
             const c = conflitos(d.quartoId, d.entrada, d.saida, r?.id);
             box.classList.toggle('hidden', !c.length);
             box.className = c.length ? 'span2 form-error' : 'span2 hidden';
@@ -373,7 +413,16 @@
         if (hospedeId === '__novo' && !d.novoNome.trim()) return form.showError('Informe o nome do novo hóspede.'), false;
         if (!d.entrada || !d.saida || d.saida <= d.entrada) return form.showError('A data de saída deve ser posterior à data de entrada.'), false;
         const q = getQuarto(d.quartoId);
-        if (num(d.pessoas) > q.capacidade) return form.showError(`O quarto ${q.numero} comporta no máximo ${q.capacidade} pessoas.`), false;
+        const adultos = parseInt(d.adultos) || 0, criancas = Math.max(0, parseInt(d.criancas) || 0);
+        if (adultos < 1) return form.showError('Informe pelo menos 1 adulto.'), false;
+        if (adultos + criancas > q.capacidade) return form.showError(`O quarto ${q.numero} comporta no máximo ${q.capacidade} pessoas.`), false;
+        // diária automática guarda o valor exato (total ÷ noites); senão, o valor digitado
+        const t = tarifa.calc, n = diffDays(d.entrada, d.saida);
+        let diaria;
+        if (tarifa.auto && t && !t.semPreco.length) diaria = t.total / n;
+        else if (r && !tarifa.auto && Math.abs(num(d.diaria) - Math.round(num(r.diaria) * 100) / 100) < 0.005) diaria = num(r.diaria);
+        else diaria = num(d.diaria);
+        if (!(diaria > 0)) return form.showError('Informe o valor da diária.'), false;
         const c = conflitos(d.quartoId, d.entrada, d.saida, r?.id);
         if (c.length) return form.showError(`Conflito: o quarto ${q.numero} já está reservado para ${nomeHosp(c[0].hospedeId)} de ${fmtDate(c[0].entrada)} a ${fmtDate(c[0].saida)}.`), false;
         if (r && r.status === 'checkin' && d.quartoId !== r.quartoId && hospedagemAtual(d.quartoId))
@@ -384,7 +433,7 @@
           db.hospedes.push(h);
           hospedeId = h.id;
         }
-        const dados = { hospedeId, quartoId: d.quartoId, entrada: d.entrada, saida: d.saida, hora: d.hora, pessoas: num(d.pessoas), diaria: num(d.diaria), obs: d.obs.trim() };
+        const dados = { hospedeId, quartoId: d.quartoId, entrada: d.entrada, saida: d.saida, hora: d.hora, adultos, criancas, pessoas: adultos + criancas, diaria, obs: d.obs.trim() };
         if (r) {
           // troca de quarto durante a hospedagem
           if (r.status === 'checkin' && d.quartoId !== r.quartoId) {
@@ -455,7 +504,7 @@
       body: `
         <div class="summary">
           <div><small>Capacidade</small>${q.capacidade} pessoas</div>
-          <div><small>Diária</small>${fmtMoney(q.diaria)}</div>
+          <div><small>Diária por pessoa</small>${fmtMoney(Tarifas.precoBase(q))}</div>
           <div><small>Hospedado</small>${atual ? `${esc(nomeHosp(atual.hospedeId))} (até ${fmtShort(atual.saida)})` : '—'}</div>
           <div><small>Próxima chegada</small>${prox ? `${esc(nomeHosp(prox.hospedeId))} em ${fmtShort(prox.entrada)}` : '—'}</div>
         </div>
@@ -905,7 +954,7 @@
           (p.extras || []).length && `Extras: ${p.extras.map(e => e.nome).join(', ')}`, h.obs && `Obs.: ${h.obs}`].filter(Boolean).join(' · ');
         const r = {
           id: uid(), status: 'reservada', criadoEm: todayISO(), hospedeId, quartoId: d.quartoId, entrada: p.inicio, saida: p.fim,
-          hora: db.config.horaCheckin, pessoas: p.adultos + p.criancas, diaria: num(d.diaria), obs,
+          hora: db.config.horaCheckin, adultos: p.adultos, criancas: p.criancas, pessoas: p.adultos + p.criancas, diaria: num(d.diaria), obs,
           extras: extrasPedido(p), desconto: num(p.desconto), pedidoSite: p.codigo,
         };
         db.reservas.push(r);
@@ -937,7 +986,7 @@
           <div class="rc-body">
             <div class="rc-info">
               <div><small>Capacidade</small><b>${q.capacidade}</b></div>
-              <div><small>Diária</small><b>${fmtMoney(q.diaria).replace(',00', '')}</b></div>
+              <div><small>Por pessoa</small><b>${fmtMoney(Tarifas.precoBase(q)).replace(',00', '')}</b></div>
               <div><small>Tipo</small><b>${sigla(q)}</b></div>
             </div>
             <div class="rc-guest"><small>Hóspede atual</small>${atual ? `<b>${esc(nomeHosp(atual.hospedeId))}</b><br><span class="muted">Saída ${atual.saida === t ? '<b style="color:var(--red)">hoje</b>' : 'em ' + fmtDate(atual.saida)}</span>` : '<span class="muted">Nenhum</span>'}</div>
@@ -1183,16 +1232,17 @@
     </div>
 
     <section class="card">
-      <div class="card-head"><h2>${icon('bed')} Quartos</h2><span class="muted">Edite nome, tipo, capacidade e valor da diária</span></div>
+      <div class="card-head"><h2>${icon('bed')} Quartos</h2><span class="muted">${Tarifas.doSite ? 'Edite nome e tipo. Capacidade e diária por pessoa vêm do site' : 'Edite nome, tipo, capacidade e diária por pessoa'}</span></div>
       <form data-form="quartos">
-        <div class="table-wrap"><table><thead><tr><th>Nome do quarto</th><th>Tipo</th><th>Capacidade</th><th>Diária (R$)</th><th>Status atual</th></tr></thead><tbody>
-          ${db.quartos.map(q => `<tr>
+        <div class="table-wrap"><table><thead><tr><th>Nome do quarto</th><th>Tipo</th><th>Capacidade</th><th>Diária por pessoa (R$)</th><th>Status atual</th></tr></thead><tbody>
+          ${db.quartos.map(q => { const doSite = !!Tarifas.quartoSite(q.id), ro = doSite ? 'readonly title="Definido no site (js/config.js)"' : ''; return `<tr>
             <td><input class="input" style="width:170px" name="${q.id}|numero" value="${esc(q.numero)}" required></td>
             <td><select class="input" name="${q.id}|tipo">${Object.keys(TIPOS_QUARTO).map(t => `<option ${q.tipo === t ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
-            <td><input class="input" style="width:90px" type="number" min="1" max="12" name="${q.id}|capacidade" value="${q.capacidade}"></td>
-            <td><input class="input" style="width:130px" type="number" min="0" step="0.01" name="${q.id}|diaria" value="${q.diaria}"></td>
-            <td>${badge(ROOM_STATUS, q.status)}</td></tr>`).join('')}
+            <td><input class="input" style="width:90px" type="number" min="1" max="12" name="${q.id}|capacidade" value="${q.capacidade}" ${ro}></td>
+            <td><input class="input" style="width:130px" type="number" min="0" step="0.01" name="${q.id}|diaria" value="${q.diaria}" ${ro}></td>
+            <td>${badge(ROOM_STATUS, q.status)}</td></tr>`; }).join('')}
         </tbody></table></div>
+        ${Tarifas.doSite ? `<p class="muted" style="font-size:13px;margin:10px 0 0">${icon('alert')} Preços, temporadas (Réveillon, janeiro…), crianças grátis e capacidade seguem o site. Para mudar, edite o arquivo <b>js/config.js</b> do site: o painel acompanha sozinho.</p>` : ''}
         <div style="margin-top:14px"><button class="btn primary">Salvar quartos</button></div>
       </form>
     </section>
@@ -1417,6 +1467,7 @@
         const n = novos[q.id]; if (!n) return;
         q.numero = n.numero.trim(); q.tipo = n.tipo; q.capacidade = Math.max(1, parseInt(n.capacidade) || 1); q.diaria = num(n.diaria);
       });
+      sincronizarQuartosComSite(); // o que vem do site não muda por aqui
       persist('Quartos atualizados.');
     },
   };
@@ -1649,6 +1700,7 @@
         db = migrarDB(dados);
         if (renomeou) persist('Nomes dos quartos atualizados: Maion e Angorró.');
       }
+      if (sincronizarQuartosComSite()) persist('Capacidade e diária por pessoa dos quartos atualizadas conforme o site.');
 
       render();
       Nuvem.aoMudarStatus(statusSync);
