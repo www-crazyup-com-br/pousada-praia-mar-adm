@@ -6,6 +6,8 @@
 
   let db = null; // carregado da nuvem em iniciarApp()
   let renderPendente = false;
+  let pedidos = [];          // pedidos de reserva feitos pelo site (pedidos_site), em tempo real
+  let pedidosErro = null;
   const $ = sel => document.querySelector(sel);
   const content = $('#content');
   const modalRoot = $('#modal-root');
@@ -26,6 +28,12 @@
     checkout: { label: 'Finalizada', cls: 'gray' },
     cancelada: { label: 'Cancelada', cls: 'red' },
   };
+  const PED_STATUS = {
+    'aguardando-pagamento': { label: 'Aguardando', cls: 'orange' },
+    aprovado: { label: 'Aprovado', cls: 'green' },
+    recusado: { label: 'Recusado', cls: 'red' },
+  };
+  const PAGTO_SITE = { 'pix-sinal': 'Pix · sinal', 'pix-total': 'Pix · integral', cartao: 'Cartão' };
   const FORMAS = ['PIX', 'Dinheiro', 'Cartão de crédito', 'Cartão de débito', 'Transferência'];
   const CAT_RECEITA = ['Hospedagem', 'Consumo / Frigobar', 'Serviços extras', 'Outros'];
   const CAT_DESPESA = ['Energia', 'Água', 'Internet', 'Lavanderia', 'Alimentação', 'Limpeza', 'Manutenção', 'Salários', 'Impostos', 'Outros'];
@@ -64,6 +72,7 @@
     trendUp: '<polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>',
     trendDown: '<polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/>',
     coins: '<circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18"/><path d="M7 6h1v4"/>',
+    globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   };
   const icon = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24">${ICONS[n] || ''}</svg>`;
 
@@ -257,8 +266,8 @@
         <div class="form-grid" style="margin-top:14px">
           <label>Diárias cobradas<input type="number" name="diarias" min="1" value="${diarias}" required></label>
           <label>Valor da diária (R$)<input type="number" step="0.01" min="0" name="diaria" value="${num(r.diaria)}"></label>
-          <label>Consumo / extras (R$)<input type="number" step="0.01" min="0" name="extras" value="0"></label>
-          <label>Desconto (R$)<input type="number" step="0.01" min="0" name="desconto" value="0"></label>
+          <label>Consumo / extras (R$)<input type="number" step="0.01" min="0" name="extras" value="${num(r.extras)}"></label>
+          <label>Desconto (R$)<input type="number" step="0.01" min="0" name="desconto" value="${num(r.desconto)}"></label>
           ${jaPago ? `<label class="span2">Já pago antecipadamente<input type="text" value="${fmtMoney(jaPago)}" disabled></label>` : ''}
           <label class="span2">Forma de pagamento<select name="forma">${FORMAS.map(f => `<option>${f}</option>`).join('')}</select></label>
           <div class="span2 total-box"><span>Total a receber</span><b data-total>—</b></div>
@@ -545,6 +554,7 @@
      --------------------------------------------------------- */
   const ui = {
     resBusca: '', resStatus: 'ativas', tlOffset: 0,
+    pedStatus: 'aguardando-pagamento',
     hospBusca: '',
     finMes: todayISO().slice(0, 7), finTipo: '',
     relMes: todayISO().slice(0, 7),
@@ -721,6 +731,173 @@
       </div>
       <div class="table-wrap" id="tbl">${tabelaReservas()}</div>
     </section>`;
+  }
+
+  /* ===== RESERVAS DO SITE (pedidos_site) ===== */
+  const pedidosPendentes = () => pedidos.filter(p => p.status === 'aguardando-pagamento');
+  const getPedido = codigo => pedidos.find(p => p.codigo === codigo);
+  const dataHora = ts => { const d = ts?.toDate?.(); return d ? d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '—'; };
+  const soDigitos = s => String(s || '').replace(/\D/g, '');
+  const linkWhats = tel => { const d = soDigitos(tel); return d ? `https://wa.me/${d.length <= 11 ? '55' + d : d}` : ''; };
+  const extrasPedido = p => (p.extras || []).reduce((s, e) => s + num(e.valor), 0);
+  const reservaDoPedido = p => db.reservas.find(r => r.pedidoSite === p.codigo);
+
+  // Hóspedes já cadastrados com o mesmo e-mail, CPF ou telefone do pedido
+  function hospedesParecidos(h) {
+    const email = String(h.email || '').trim().toLowerCase(), cpf = soDigitos(h.cpf), tel = soDigitos(h.telefone).slice(-8);
+    return db.hospedes.filter(x =>
+      (email && String(x.email || '').trim().toLowerCase() === email) ||
+      (cpf.length === 11 && soDigitos(x.cpf) === cpf) ||
+      (tel.length === 8 && soDigitos(x.telefone).slice(-8) === tel));
+  }
+
+  function tabelaPedidos() {
+    if (pedidosErro) return vazio('alert', 'Não foi possível ler os pedidos do site: ' + esc(Nuvem.mensagemErro(pedidosErro)));
+    const lista = pedidos.filter(p => !ui.pedStatus || p.status === ui.pedStatus)
+      .sort((a, b) => (b.recebidoEm?.toMillis?.() || 0) - (a.recebidoEm?.toMillis?.() || 0));
+    if (!lista.length) return vazio('globe', ui.pedStatus === 'aguardando-pagamento' ? 'Nenhum pedido aguardando. Quando alguém reservar pelo site, ele aparece aqui na hora.' : 'Nenhum pedido encontrado.');
+    return `<table><thead><tr><th>Recebido</th><th>Hóspede</th><th>Quarto</th><th>Estadia</th><th>Valores</th><th>Status</th><th class="t-right">Ações</th></tr></thead><tbody>
+      ${lista.map(p => {
+        const h = p.hospede || {}, q = getQuarto(QUARTO_DO_SITE[p.quarto]), wa = linkWhats(h.telefone);
+        const b = (act, ic, title, cls = '') => `<button class="icon-btn ${cls}" data-action="${act}" data-id="${esc(p.codigo)}" title="${title}">${icon(ic)}</button>`;
+        const acoes = p.status === 'aguardando-pagamento'
+          ? b('ped-aprovar', 'check', 'Ver e aprovar', 'ok') + b('ped-recusar', 'ban', 'Recusar pedido', 'del')
+          : b('ped-ver', 'search', 'Ver pedido') + b('ped-del', 'trash', 'Excluir pedido', 'del');
+        return `<tr>
+          <td>${dataHora(p.recebidoEm)}<small>${esc(p.codigo)}</small></td>
+          <td><b>${esc(h.nome)}</b><small>${wa ? `<a class="link" href="${wa}" target="_blank" rel="noopener">${esc(h.telefone)}</a>` : esc(h.telefone)}</small></td>
+          <td>${q ? `<b>${esc(q.numero)}</b>` : esc(p.quartoNome)}<small>${p.adultos} adulto(s)${p.criancas ? ` + ${p.criancas} criança(s)` : ''}</small></td>
+          <td>${fmtDate(p.inicio)} → ${fmtDate(p.fim)}<small>${p.noites} noite(s)</small></td>
+          <td><b>${fmtMoney(p.total)}</b><small>${PAGTO_SITE[p.pagamento] || esc(p.pagamento)} · agora ${fmtMoney(p.pagoAgora)}</small></td>
+          <td>${badge(PED_STATUS, p.status)}</td>
+          <td><div class="row-actions">${acoes}</div></td></tr>`;
+      }).join('')}
+    </tbody></table>`;
+  }
+
+  function pgPedidos() {
+    return `
+    <div class="page-head">
+      <div><h1>Reservas do site</h1><p>Pedidos feitos no site. Confira o pagamento e aprove para virar reserva.</p></div>
+    </div>
+    <section class="card">
+      <div class="toolbar">
+        <select class="input" data-filter="pedStatus">
+          ${[['aguardando-pagamento', `Aguardando aprovação (${pedidosPendentes().length})`], ['aprovado', 'Aprovados'], ['recusado', 'Recusados'], ['', 'Todos']]
+            .map(([v, l]) => `<option value="${v}" ${ui.pedStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </div>
+      <div class="table-wrap" id="tbl">${tabelaPedidos()}</div>
+    </section>`;
+  }
+
+  // Resumo do pedido (usado na aprovação e na consulta)
+  function resumoPedido(p) {
+    const h = p.hospede || {};
+    const linhas = [
+      ['Código', esc(p.codigo)], ['Recebido em', dataHora(p.recebidoEm)],
+      ['Hóspede', esc(h.nome)], ['WhatsApp', esc(h.telefone)], ['E-mail', esc(h.email)],
+      h.cpf && ['CPF', esc(h.cpf)], h.cidade && ['Cidade', esc(h.cidade)],
+      ['Quarto pedido', esc(p.quartoNome)], ['Estadia', `${fmtDate(p.inicio)} → ${fmtDate(p.fim)} · ${p.noites} noite(s)`],
+      ['Pessoas', `${p.adultos} adulto(s)${p.criancas ? ` + ${p.criancas} criança(s)` : ''}`],
+      ['Pagamento', `${PAGTO_SITE[p.pagamento] || esc(p.pagamento)} · agora ${fmtMoney(p.pagoAgora)}${p.restante > 0 ? ` · no check-in ${fmtMoney(p.restante)}` : ''}`],
+      ['Total', `<b>${fmtMoney(p.total)}</b>${p.desconto ? ` (desconto ${fmtMoney(p.desconto)})` : ''}`],
+      (p.extras || []).length && ['Extras', p.extras.map(e => `${esc(e.nome)} (${fmtMoney(e.valor)})`).join(', ')],
+      h.chegada && ['Chegada', esc(h.chegada)], h.ocasiao && h.ocasiao !== 'Nenhuma' && ['Ocasião', esc(h.ocasiao)],
+      h.obs && ['Observações', esc(h.obs)],
+    ].filter(Boolean);
+    return `<div class="summary">${linhas.map(([k, v]) => `<div><small>${k}</small>${v}</div>`).join('')}</div>`;
+  }
+
+  function verPedido(codigo) {
+    const p = getPedido(codigo);
+    if (!p) return;
+    const r = reservaDoPedido(p);
+    openModal({
+      title: `Pedido do site · ${esc(p.codigo)}`,
+      size: 'wide',
+      body: `<p style="margin:0 0 12px">${badge(PED_STATUS, p.status)} ${p.tratadoEm ? `<span class="muted" style="font-size:13px">em ${dataHora(p.tratadoEm)}</span>` : ''}
+        ${r ? ` · Reserva no quarto <b>${esc(getQuarto(r.quartoId)?.numero)}</b> (${RES_STATUS[r.status].label.toLowerCase()})` : ''}</p>${resumoPedido(p)}`,
+    });
+  }
+
+  function aprovarPedido(codigo) {
+    const p = getPedido(codigo);
+    if (!p) return;
+    if (reservaDoPedido(p)) return toast(`O pedido ${p.codigo} já virou reserva.`, 'warn');
+    const h = p.hospede || {};
+    const parecidos = hospedesParecidos(h);
+    const quartoId = getQuarto(QUARTO_DO_SITE[p.quarto]) ? QUARTO_DO_SITE[p.quarto] : db.quartos[0].id;
+    // valor da hospedagem = total pago pelo site sem os extras e sem o desconto do Pix
+    const hospedagem = num(p.total) + num(p.desconto) - extrasPedido(p);
+    const diaria = Math.round((hospedagem / Math.max(1, p.noites)) * 100) / 100;
+
+    openModal({
+      title: `Aprovar pedido ${esc(p.codigo)}`,
+      size: 'wide',
+      submitText: 'Aprovar e criar reserva',
+      submitClass: 'success',
+      body: `
+        ${resumoPedido(p)}
+        <div class="form-grid" style="margin-top:14px">
+          <label class="span2">Hóspede
+            <select name="hospedeId">
+              ${parecidos.map(x => `<option value="${x.id}">Usar cadastro existente: ${esc(x.nome)}${x.telefone ? ' · ' + esc(x.telefone) : ''}</option>`).join('')}
+              <option value="__novo" ${parecidos.length ? '' : 'selected'}>Cadastrar novo hóspede: ${esc(h.nome)}</option>
+            </select>
+          </label>
+          <label>Quarto
+            <select name="quartoId">
+              ${db.quartos.map(q => `<option value="${q.id}" ${q.id === quartoId ? 'selected' : ''}>${esc(q.numero)} · ${esc(q.tipo)} (até ${q.capacidade} pessoas)</option>`).join('')}
+            </select>
+          </label>
+          <label>Valor da diária (R$)<input type="number" step="0.01" min="0" name="diaria" value="${diaria}"></label>
+          <label>Valor já recebido (R$)<input type="number" step="0.01" min="0" name="recebido" value="${num(p.pagoAgora)}"></label>
+          <label>Forma de pagamento<select name="forma">${FORMAS.map(f => `<option ${f === (p.pagamento === 'cartao' ? 'Cartão de crédito' : 'PIX') ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
+          <p class="span2 muted" style="font-size:13px;margin:0">${icon('alert')} Confira se o pagamento caiu na conta antes de aprovar. O valor recebido entra no financeiro agora e é descontado no check-out. Se ainda não recebeu nada, deixe 0.</p>
+          <div class="span2 hidden" data-conflito></div>
+        </div>`,
+      onOpen: form => {
+        const upd = () => {
+          const qid = form.elements.quartoId.value, q = getQuarto(qid);
+          const c = conflitos(qid, p.inicio, p.fim);
+          const lotado = p.adultos + p.criancas > q.capacidade;
+          const box = form.querySelector('[data-conflito]');
+          box.className = c.length || lotado ? 'span2 form-error' : 'span2 hidden';
+          box.innerHTML = c.length ? `${icon('alert')} Quarto indisponível: já reservado para <b>${esc(nomeHosp(c[0].hospedeId))}</b> de ${fmtDate(c[0].entrada)} a ${fmtDate(c[0].saida)}. Escolha outro quarto.`
+            : lotado ? `${icon('alert')} O quarto ${esc(q.numero)} comporta no máximo ${q.capacidade} pessoas.` : '';
+        };
+        form.elements.quartoId.addEventListener('change', upd); upd();
+      },
+      onSubmit: (d, form) => {
+        if (reservaDoPedido(p)) return form.showError('Este pedido já virou reserva.'), false;
+        const q = getQuarto(d.quartoId);
+        if (p.adultos + p.criancas > q.capacidade) return form.showError(`O quarto ${q.numero} comporta no máximo ${q.capacidade} pessoas.`), false;
+        const c = conflitos(d.quartoId, p.inicio, p.fim);
+        if (c.length) return form.showError(`Conflito: o quarto ${q.numero} já está reservado para ${nomeHosp(c[0].hospedeId)} de ${fmtDate(c[0].entrada)} a ${fmtDate(c[0].saida)}.`), false;
+
+        let hospedeId = d.hospedeId;
+        if (hospedeId === '__novo') {
+          const novo = { id: uid(), nome: h.nome, cpf: h.cpf || '', telefone: h.telefone || '', email: h.email || '', cidade: h.cidade || '', obs: '', criadoEm: todayISO() };
+          db.hospedes.push(novo);
+          hospedeId = novo.id;
+        }
+        const obs = [`Reserva do site ${p.codigo}`, h.chegada && `Chegada: ${h.chegada}`, h.ocasiao && h.ocasiao !== 'Nenhuma' && `Ocasião: ${h.ocasiao}`,
+          (p.extras || []).length && `Extras: ${p.extras.map(e => e.nome).join(', ')}`, h.obs && `Obs.: ${h.obs}`].filter(Boolean).join(' · ');
+        const r = {
+          id: uid(), status: 'reservada', criadoEm: todayISO(), hospedeId, quartoId: d.quartoId, entrada: p.inicio, saida: p.fim,
+          hora: db.config.horaCheckin, pessoas: p.adultos + p.criancas, diaria: num(d.diaria), obs,
+          extras: extrasPedido(p), desconto: num(p.desconto), pedidoSite: p.codigo,
+        };
+        db.reservas.push(r);
+        if (num(d.recebido) > 0) {
+          db.lancamentos.push({ id: uid(), data: todayISO(), tipo: 'receita', categoria: 'Hospedagem', descricao: `Sinal reserva site ${p.codigo} - ${h.nome} - Quarto ${q.numero}`, valor: Math.round(num(d.recebido) * 100) / 100, forma: d.forma, reservaId: r.id });
+        }
+        persist(`Pedido ${p.codigo} aprovado: reserva criada no quarto ${q.numero}.`);
+        Nuvem.marcarPedido(p.codigo, { status: 'aprovado', reservaId: r.id })
+          .catch(err => toast('A reserva foi criada, mas o pedido não foi marcado como aprovado: ' + Nuvem.mensagemErro(err), 'warn'));
+      },
+    });
   }
 
   /* ===== MAPA DE QUARTOS ===== */
@@ -1020,6 +1197,7 @@
   const PAGES = {
     dashboard: { title: 'Dashboard', icon: 'dashboard', render: pgDashboard },
     reservas: { title: 'Reservas', icon: 'calendar', render: pgReservas },
+    pedidos: { title: 'Reservas do site', icon: 'globe', render: pgPedidos },
     mapa: { title: 'Mapa de Quartos', icon: 'map', render: pgMapa },
     hospedes: { title: 'Hóspedes', icon: 'user', render: pgHospedes },
     checkin: { title: 'Check-in / Check-out', icon: 'checkin', render: pgCheckin },
@@ -1031,8 +1209,10 @@
 
   function renderNav() {
     const pend = movimentosHoje().todos.length;
+    const pendSite = pedidosPendentes().length;
+    const cont = { checkin: pend, pedidos: pendSite };
     $('#nav').innerHTML = Object.entries(PAGES).map(([k, p]) =>
-      `<a href="#${k}" data-page="${k}" class="${paginaAtual() === k ? 'active' : ''}">${icon(p.icon)}${p.title}${k === 'checkin' && pend ? `<span class="nav-badge">${pend}</span>` : ''}</a>`).join('');
+      `<a href="#${k}" data-page="${k}" class="${paginaAtual() === k ? 'active' : ''}">${icon(p.icon)}${p.title}${cont[k] ? `<span class="nav-badge">${cont[k]}</span>` : ''}</a>`).join('');
     const dot = $('#bell-dot');
     dot.textContent = pend;
     dot.classList.toggle('hidden', !pend);
@@ -1083,6 +1263,21 @@
     'res-del': d => confirmar('Excluir este registro de reserva permanentemente? Os lançamentos financeiros já registrados serão mantidos.', () => {
       db.reservas = db.reservas.filter(r => r.id !== d.id); persist('Registro excluído.');
     }, { botao: 'Excluir' }),
+    'ped-aprovar': d => aprovarPedido(d.id),
+    'ped-ver': d => verPedido(d.id),
+    'ped-recusar': d => {
+      const p = getPedido(d.id);
+      confirmar(`Recusar o pedido <b>${esc(p.codigo)}</b> de <b>${esc(p.hospede?.nome)}</b> (${fmtDate(p.inicio)} a ${fmtDate(p.fim)})? Avise o hóspede pelo WhatsApp.`, () => {
+        Nuvem.marcarPedido(p.codigo, { status: 'recusado' })
+          .then(() => toast(`Pedido ${p.codigo} recusado.`))
+          .catch(err => toast('Não foi possível recusar: ' + Nuvem.mensagemErro(err), 'error'));
+      }, { botao: 'Recusar pedido' });
+    },
+    'ped-del': d => confirmar(`Excluir o pedido <b>${esc(d.id)}</b> permanentemente? A reserva criada a partir dele (se houver) continua no sistema.`, () => {
+      Nuvem.apagarPedido(d.id)
+        .then(() => toast('Pedido excluído.'))
+        .catch(err => toast('Não foi possível excluir: ' + Nuvem.mensagemErro(err), 'error'));
+    }, { botao: 'Excluir' }),
     'tl-prev': () => { ui.tlOffset -= 7; render(); },
     'tl-next': () => { ui.tlOffset += 7; render(); },
     'tl-today': () => { ui.tlOffset = 0; render(); },
@@ -1129,6 +1324,7 @@
   const FILTERS = {
     resBusca: v => { ui.resBusca = v; $('#tbl').innerHTML = tabelaReservas(); },
     resStatus: v => { ui.resStatus = v; $('#tbl').innerHTML = tabelaReservas(); },
+    pedStatus: v => { ui.pedStatus = v; $('#tbl').innerHTML = tabelaPedidos(); },
     hospBusca: v => { ui.hospBusca = v; $('#tbl').innerHTML = tabelaHospedes(); },
     finMes: v => { if (v) { ui.finMes = v; render(); } },
     finTipo: v => { ui.finTipo = v; render(); },
@@ -1440,6 +1636,15 @@
         if (colecao === 'config') db.config = valor; else db[colecao] = valor;
         if (modalRoot.innerHTML) renderPendente = true; else render();
       });
+      // Pedidos do site em tempo real; avisa quando chega um novo
+      let vistos = null;
+      Nuvem.ouvirPedidos(lista => {
+        pedidos = lista; pedidosErro = null;
+        const novos = pedidosPendentes().filter(p => vistos && !vistos.has(p.codigo));
+        vistos = new Set(lista.map(p => p.codigo));
+        novos.forEach(p => toast(`Nova reserva pelo site: ${p.hospede?.nome || p.codigo}`));
+        if (modalRoot.innerHTML) renderPendente = true; else render();
+      }, err => { pedidosErro = err; render(); });
     } catch (err) {
       document.body.classList.add('carregando');
       texto.innerHTML = 'Não foi possível carregar os dados.<br><small>' + esc(Nuvem.mensagemErro(err)) + '</small><br><button class="btn primary" style="margin-top:14px" onclick="location.reload()">Tentar novamente</button>';

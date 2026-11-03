@@ -18,6 +18,8 @@ const NOME_POUSADA = 'Pousada Praia Mar';
 const NOMES_QUARTOS = { q1: 'Baixú', q2: 'Auê', q3: 'Maion', q4: 'Hayô', q5: 'Hahâu', q6: 'Angorró' };
 // Grafias usadas antes de alinhar os nomes com o site
 const NOMES_ANTIGOS = { q3: 'Maian', q6: 'Angorô' };
+// id do quarto no site (js/config.js do site) -> id do quarto no painel
+const QUARTO_DO_SITE = { baixu: 'q1', aue: 'q2', maion: 'q3', hayo: 'q4', hahau: 'q5', angoro: 'q6' };
 
 /* ---------- Tipos de quarto ---------- */
 const TIPOS_QUARTO = { 'Standard': 'STD', 'Luxo': 'LUX', 'Suíte': 'SUI', 'Família': 'FAM' };

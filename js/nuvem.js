@@ -262,7 +262,18 @@ const Nuvem = (() => {
     return () => cancelar.forEach(fn => fn());
   }
 
+  /* ---------- pedidos de reserva feitos pelo site (coleção pedidos_site) ---------- */
+  function ouvirPedidos(aoMudar, aoErro) {
+    return fs.collection('pedidos_site').onSnapshot(
+      snap => aoMudar(snap.docs.map(d => ({ ...d.data(), codigo: d.id }))),
+      err => aoErro && aoErro(err));
+  }
+  const marcarPedido = (codigo, campos) =>
+    fs.doc('pedidos_site/' + codigo).update({ ...campos, tratadoEm: firebase.firestore.FieldValue.serverTimestamp() });
+  const apagarPedido = codigo => fs.doc('pedidos_site/' + codigo).delete();
+
   return {
+    ouvirPedidos, marcarPedido, apagarPedido,
     configurado, iniciar, mensagemErro, validarUsuario, validarSenha, forcaSenha, mascararEmail, pareceEmail, normUsuario,
     usuarioAtual, ehDono, sistemaCriado, entrar, criarAdministrador, enviarRecuperacao, sair, dadosUsuario, alterarAcesso,
     marcarAtividade, sessaoExpirada, carregarDados, salvar, ouvir, aoMudarStatus, emulador,
