@@ -180,7 +180,8 @@
       const s = Tarifas.quartoSite(q.id);
       if (!s) return;
       if (q.capacidade !== s.capacidade) { q.capacidade = s.capacidade; mudou = true; }
-      if (num(q.diaria) !== s.preco) { q.diaria = s.preco; mudou = true; }
+      const pp = Tarifas.precoAtual(q);
+      if (num(q.diaria) !== pp) { q.diaria = pp; mudou = true; }
     });
     return mudou;
   }
@@ -386,7 +387,7 @@
             if (tarifa.auto && !t.semPreco.length) {
               form.elements.diaria.value = Math.round((t.total / n) * 100) / 100;
               form.querySelector('[data-noites]').innerHTML = t.faixas.map(f =>
-                `${f.noites} diária${f.noites > 1 ? 's' : ''}${f.nome ? ' ' + esc(f.nome) : ''} × ${ad} adulto${ad > 1 ? 's' : ''} (${fmtMoney(f.preco)} por pessoa)`).join('<br>')
+                `${f.noites} diária${f.noites > 1 ? 's' : ''}${f.nome ? ' ' + esc(f.nome) : ''} × ${f.pagantes > ad ? `mínimo de ${f.pagantes} pessoas` : `${f.pagantes} adulto${f.pagantes > 1 ? 's' : ''}`} (${fmtMoney(f.preco)} por pessoa)`).join('<br>')
                 + (cr ? `<br>${cr} criança${cr > 1 ? 's' : ''} até ${Tarifas.idadeGratis} anos: grátis` : '');
               form.querySelector('[data-total]').textContent = fmtMoney(t.total);
             } else {
@@ -504,7 +505,8 @@
       body: `
         <div class="summary">
           <div><small>Capacidade</small>${q.capacidade} pessoas</div>
-          <div><small>Diária por pessoa</small>${fmtMoney(Tarifas.precoBase(q))}</div>
+          <div><small>${Tarifas.minPag > 1 ? `Diária (1 ou ${Tarifas.minPag} pessoas)` : 'Diária por pessoa'}</small>${fmtMoney(Tarifas.precoAtual(q) * Tarifas.minPag)}</div>
+          ${Tarifas.minPag > 1 && q.capacidade > Tarifas.minPag ? `<div><small>Pessoa adicional (a partir da ${Tarifas.minPag + 1}ª)</small>${fmtMoney(Tarifas.precoAtual(q))}</div>` : ''}
           <div><small>Hospedado</small>${atual ? `${esc(nomeHosp(atual.hospedeId))} (até ${fmtShort(atual.saida)})` : '—'}</div>
           <div><small>Próxima chegada</small>${prox ? `${esc(nomeHosp(prox.hospedeId))} em ${fmtShort(prox.entrada)}` : '—'}</div>
         </div>
@@ -986,7 +988,7 @@
           <div class="rc-body">
             <div class="rc-info">
               <div><small>Capacidade</small><b>${q.capacidade}</b></div>
-              <div><small>Por pessoa</small><b>${fmtMoney(Tarifas.precoBase(q)).replace(',00', '')}</b></div>
+              <div><small>${Tarifas.minPag > 1 ? `1 ou ${Tarifas.minPag} pessoas` : 'Por pessoa'}</small><b>${fmtMoney(Tarifas.precoAtual(q) * Tarifas.minPag).replace(',00', '')}</b></div>
               <div><small>Tipo</small><b>${sigla(q)}</b></div>
             </div>
             <div class="rc-guest"><small>Hóspede atual</small>${atual ? `<b>${esc(nomeHosp(atual.hospedeId))}</b><br><span class="muted">Saída ${atual.saida === t ? '<b style="color:var(--red)">hoje</b>' : 'em ' + fmtDate(atual.saida)}</span>` : '<span class="muted">Nenhum</span>'}</div>
@@ -1242,7 +1244,7 @@
             <td><input class="input" style="width:130px" type="number" min="0" step="0.01" name="${q.id}|diaria" value="${q.diaria}" ${ro}></td>
             <td>${badge(ROOM_STATUS, q.status)}</td></tr>`; }).join('')}
         </tbody></table></div>
-        ${Tarifas.doSite ? `<p class="muted" style="font-size:13px;margin:10px 0 0">${icon('alert')} Preços, temporadas (Réveillon, janeiro…), crianças grátis e capacidade seguem o site. Para mudar, edite o arquivo <b>js/config.js</b> do site: o painel acompanha sozinho.</p>` : ''}
+        ${Tarifas.doSite ? `<p class="muted" style="font-size:13px;margin:10px 0 0">${icon('alert')} Preços (diária por pessoa, cobrada no mínimo por ${Tarifas.minPag} pessoa${Tarifas.minPag > 1 ? 's' : ''}), nova tarifa, temporadas (Réveillon, janeiro, Carnaval…), crianças grátis e capacidade seguem o site. Para mudar, edite o arquivo <b>js/config.js</b> do site: o painel acompanha sozinho.</p>` : ''}
         <div style="margin-top:14px"><button class="btn primary">Salvar quartos</button></div>
       </form>
     </section>
