@@ -1,0 +1,16 @@
+{
+  "name": "pousada-praia-mar-pagamentos",
+  "description": "Pagamento online das reservas com Mercado Pago (Cloudflare Workers)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "teste": "node teste.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "json5": "^2.2.3"
+  },
+  "devDependencies": {
+    "wrangler": "^4.164.0"
+  }
+}

@@ -31,11 +31,16 @@
     cancelada: { label: 'Cancelada', cls: 'red' },
   };
   const PED_STATUS = {
-    'aguardando-pagamento': { label: 'Aguardando', cls: 'orange' },
+    'aguardando-pagamento': { label: 'Aguardando pagamento', cls: 'orange' },
+    pago: { label: 'Pago · aprovar', cls: 'blue' },
     aprovado: { label: 'Aprovado', cls: 'green' },
     recusado: { label: 'Recusado', cls: 'red' },
+    expirado: { label: 'Expirado (não pago)', cls: 'gray' },
+    estornado: { label: 'Estornado', cls: 'red' },
   };
-  const PAGTO_SITE = { 'pix-sinal': 'Pix · sinal', 'pix-total': 'Pix · integral', cartao: 'Cartão' };
+  const PAGTO_SITE = { 'pix-sinal': 'Pix · sinal', 'pix-total': 'Pix · integral', cartao: 'Cartão', 'mp-sinal': 'Mercado Pago · sinal', 'mp-integral': 'Mercado Pago · integral' };
+  // situação do pagamento no Mercado Pago (pedido.mp.status)
+  const MP_STATUS = { approved: 'Aprovado', pending: 'Pendente', in_process: 'Em análise', authorized: 'Autorizado', rejected: 'Recusado', cancelled: 'Cancelado', refunded: 'Devolvido', charged_back: 'Contestado (chargeback)', in_mediation: 'Em disputa' };
   const FORMAS = ['PIX', 'Dinheiro', 'Cartão de crédito', 'Cartão de débito', 'Transferência'];
   const CAT_RECEITA = ['Hospedagem', 'Consumo / Frigobar', 'Serviços extras', 'Outros'];
   const CAT_DESPESA = ['Energia', 'Água', 'Internet', 'Lavanderia', 'Alimentação', 'Limpeza', 'Manutenção', 'Salários', 'Impostos', 'Outros'];
@@ -607,7 +612,7 @@
      --------------------------------------------------------- */
   const ui = {
     resBusca: '', resStatus: 'ativas', tlOffset: 0,
-    pedStatus: 'aguardando-pagamento',
+    pedStatus: 'acao',
     hospBusca: '',
     finMes: todayISO().slice(0, 7), finTipo: '',
     relMes: todayISO().slice(0, 7),
@@ -787,7 +792,17 @@
   }
 
   /* ===== RESERVAS DO SITE (pedidos_site) ===== */
-  const pedidosPendentes = () => pedidos.filter(p => p.status === 'aguardando-pagamento');
+  // Pedidos que pedem ação no painel: pagos pelo Mercado Pago (aprovar) e os antigos, de Pix/cartão
+  // direto, aguardando conferência. Pedido do Mercado Pago ainda sem pagamento não pede ação.
+  const ehMP = p => String(p.pagamento || '').startsWith('mp-');
+  const pedidosPendentes = () => pedidos.filter(p => p.status === 'pago' || (p.status === 'aguardando-pagamento' && !ehMP(p)));
+  const pagoMP = p => p.mp && p.mp.status === 'approved';
+  const formaMP = p => ({ pix: 'PIX', bank_transfer: 'PIX', credit_card: 'Cartão de crédito', debit_card: 'Cartão de débito', prepaid_card: 'Cartão de débito' }[p.mp?.tipo] || 'Transferência');
+  const avisosPedido = p => [
+    p.conflito && `<small style="color:var(--red)">${icon('alert')} Pago com as datas já ocupadas</small>`,
+    p.divergencia && `<small style="color:var(--red)">${icon('alert')} Valor pago menor que o da reserva</small>`,
+    p.mpTeste && '<small class="muted">pagamento de teste</small>',
+  ].filter(Boolean).join('');
   const getPedido = codigo => pedidos.find(p => p.codigo === codigo);
   const dataHora = ts => { const d = ts?.toDate?.(); return d ? d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '—'; };
   const soDigitos = s => String(s || '').replace(/\D/g, '');
@@ -796,7 +811,7 @@
   const reservaDoPedido = p => db.reservas.find(r => r.pedidoSite === p.codigo);
 
   /* Publica para o calendário do site as datas ocupadas de cada quarto: reservas ativas
-     e pedidos do site ainda aguardando aprovação. Só quarto e datas, sem dados do hóspede.
+     e pedidos do site pagos (ou aguardando conferência) que ainda não viraram reserva. Só quarto e datas, sem dados do hóspede.
      Grava apenas quando algo mudou. */
   const SITE_DO_QUARTO = Object.fromEntries(Object.entries(QUARTO_DO_SITE).map(([site, painel]) => [painel, site]));
   function publicarOcupacao() {
@@ -823,14 +838,15 @@
 
   function tabelaPedidos() {
     if (pedidosErro) return vazio('alert', 'Não foi possível ler os pedidos do site: ' + esc(Nuvem.mensagemErro(pedidosErro)));
-    const lista = pedidos.filter(p => !ui.pedStatus || p.status === ui.pedStatus)
+    const pend = new Set(pedidosPendentes().map(p => p.codigo));
+    const lista = pedidos.filter(p => !ui.pedStatus || (ui.pedStatus === 'acao' ? pend.has(p.codigo) : p.status === ui.pedStatus))
       .sort((a, b) => (b.recebidoEm?.toMillis?.() || 0) - (a.recebidoEm?.toMillis?.() || 0));
-    if (!lista.length) return vazio('globe', ui.pedStatus === 'aguardando-pagamento' ? 'Nenhum pedido aguardando. Quando alguém reservar pelo site, ele aparece aqui na hora.' : 'Nenhum pedido encontrado.');
+    if (!lista.length) return vazio('globe', ui.pedStatus === 'acao' ? 'Nenhum pedido para aprovar. Quando alguém pagar uma reserva pelo site, ela aparece aqui na hora.' : 'Nenhum pedido encontrado.');
     return `<table><thead><tr><th>Recebido</th><th>Hóspede</th><th>Quarto</th><th>Estadia</th><th>Valores</th><th>Status</th><th class="t-right">Ações</th></tr></thead><tbody>
       ${lista.map(p => {
         const h = p.hospede || {}, q = getQuarto(QUARTO_DO_SITE[p.quarto]), wa = linkWhats(h.telefone);
         const b = (act, ic, title, cls = '') => `<button class="icon-btn ${cls}" data-action="${act}" data-id="${esc(p.codigo)}" title="${title}">${icon(ic)}</button>`;
-        const acoes = p.status === 'aguardando-pagamento'
+        const acoes = ['aguardando-pagamento', 'pago'].includes(p.status)
           ? b('ped-aprovar', 'check', 'Ver e aprovar', 'ok') + b('ped-recusar', 'ban', 'Recusar pedido', 'del')
           : b('ped-ver', 'search', 'Ver pedido') + b('ped-del', 'trash', 'Excluir pedido', 'del');
         return `<tr>
@@ -838,8 +854,8 @@
           <td><b>${esc(h.nome)}</b><small>${wa ? `<a class="link" href="${wa}" target="_blank" rel="noopener">${esc(h.telefone)}</a>` : esc(h.telefone)}</small></td>
           <td>${q ? `<b>${esc(q.numero)}</b>` : esc(p.quartoNome)}<small>${p.adultos} adulto(s)${p.criancas ? ` + ${p.criancas} criança(s)` : ''}</small></td>
           <td>${fmtDate(p.inicio)} → ${fmtDate(p.fim)}<small>${p.noites} noite(s)</small></td>
-          <td><b>${fmtMoney(p.total)}</b><small>${PAGTO_SITE[p.pagamento] || esc(p.pagamento)} · agora ${fmtMoney(p.pagoAgora)}</small></td>
-          <td>${badge(PED_STATUS, p.status)}</td>
+          <td><b>${fmtMoney(p.total)}</b><small>${PAGTO_SITE[p.pagamento] || esc(p.pagamento)} · agora ${fmtMoney(p.pagoAgora)}</small>${p.mp ? `<small>${esc(p.mp.forma)}${p.mp.parcelas > 1 ? ` em ${p.mp.parcelas}x` : ''} · ${MP_STATUS[p.mp.status] || esc(p.mp.status)}</small>` : ''}</td>
+          <td>${badge(PED_STATUS, p.status)}${avisosPedido(p)}</td>
           <td><div class="row-actions">${acoes}</div></td></tr>`;
       }).join('')}
     </tbody></table>`;
@@ -848,12 +864,12 @@
   function pgPedidos() {
     return `
     <div class="page-head">
-      <div><h1>Reservas do site</h1><p>Pedidos feitos no site. Confira o pagamento e aprove para virar reserva.</p></div>
+      <div><h1>Reservas do site</h1><p>Pedidos feitos no site. Os pagos pelo Mercado Pago chegam confirmados: aprove para virar reserva.</p></div>
     </div>
     <section class="card">
       <div class="toolbar">
         <select class="input" data-filter="pedStatus">
-          ${[['aguardando-pagamento', `Aguardando aprovação (${pedidosPendentes().length})`], ['aprovado', 'Aprovados'], ['recusado', 'Recusados'], ['', 'Todos']]
+          ${[['acao', `Para aprovar (${pedidosPendentes().length})`], ['aguardando-pagamento', 'Aguardando pagamento'], ['aprovado', 'Aprovados'], ['recusado', 'Recusados'], ['expirado', 'Expirados'], ['estornado', 'Estornados'], ['', 'Todos']]
             .map(([v, l]) => `<option value="${v}" ${ui.pedStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
       </div>
@@ -872,6 +888,10 @@
       ['Pessoas', `${p.adultos} adulto(s)${p.criancas ? ` + ${p.criancas} criança(s)` : ''}`],
       ['Pagamento', `${PAGTO_SITE[p.pagamento] || esc(p.pagamento)} · agora ${fmtMoney(p.pagoAgora)}${p.restante > 0 ? ` · no check-in ${fmtMoney(p.restante)}` : ''}`],
       ['Total', `<b>${fmtMoney(p.total)}</b>${p.desconto ? ` (desconto ${fmtMoney(p.desconto)})` : ''}`],
+      p.mp && ['Mercado Pago', `<b>${MP_STATUS[p.mp.status] || esc(p.mp.status)}</b> · ${esc(p.mp.forma)}${p.mp.parcelas > 1 ? ` em ${p.mp.parcelas}x` : ''} · ${fmtMoney(p.mp.valor)}${p.mp.liquido ? ` (líquido ${fmtMoney(p.mp.liquido)})` : ''}<br><small>Transação nº ${esc(p.mp.pagamentoId)}${p.mp.teste ? ' · TESTE' : ''}</small>`],
+      !p.mp && ehMP(p) && ['Mercado Pago', p.status === 'expirado' ? 'O hóspede não concluiu o pagamento.' : 'O hóspede ainda não concluiu o pagamento.'],
+      p.conflito && ['Atenção', 'Pago, mas as datas já estavam ocupadas: realoque o hóspede ou devolva o valor pelo Mercado Pago.'],
+      p.divergencia && ['Atenção', 'O valor pago no Mercado Pago é menor que o valor da reserva.'],
       (p.extras || []).length && ['Extras', p.extras.map(e => `${esc(e.nome)} (${fmtMoney(e.valor)})`).join(', ')],
       h.chegada && ['Chegada', esc(h.chegada)], h.ocasiao && h.ocasiao !== 'Nenhuma' && ['Ocasião', esc(h.ocasiao)],
       h.obs && ['Observações', esc(h.obs)],
@@ -922,9 +942,11 @@
             </select>
           </label>
           <label>Valor da diária (R$)<input type="number" step="0.01" min="0" name="diaria" value="${diaria}"></label>
-          <label>Valor já recebido (R$)<input type="number" step="0.01" min="0" name="recebido" value="${num(p.pagoAgora)}"></label>
-          <label>Forma de pagamento<select name="forma">${FORMAS.map(f => `<option ${f === (p.pagamento === 'cartao' ? 'Cartão de crédito' : 'PIX') ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
-          <p class="span2 muted" style="font-size:13px;margin:0">${icon('alert')} Confira se o pagamento caiu na conta antes de aprovar. O valor recebido entra no financeiro agora e é descontado no check-out. Se ainda não recebeu nada, deixe 0.</p>
+          <label>Valor já recebido (R$)<input type="number" step="0.01" min="0" name="recebido" value="${pagoMP(p) ? num(p.mp.valor) : ehMP(p) ? 0 : num(p.pagoAgora)}"></label>
+          <label>Forma de pagamento<select name="forma">${FORMAS.map(f => `<option ${f === (pagoMP(p) ? formaMP(p) : p.pagamento === 'cartao' ? 'Cartão de crédito' : 'PIX') ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
+          <p class="span2 muted" style="font-size:13px;margin:0">${icon('alert')} ${pagoMP(p)
+            ? `Pagamento confirmado pelo Mercado Pago (transação nº ${esc(p.mp.pagamentoId)}).`
+            : 'Confira se o pagamento caiu na conta antes de aprovar.'} O valor recebido entra no financeiro agora e é descontado no check-out. Se ainda não recebeu nada, deixe 0.</p>
           <div class="span2 hidden" data-conflito></div>
         </div>`,
       onOpen: form => {
@@ -961,7 +983,7 @@
         };
         db.reservas.push(r);
         if (num(d.recebido) > 0) {
-          db.lancamentos.push({ id: uid(), data: todayISO(), tipo: 'receita', categoria: 'Hospedagem', descricao: `Sinal reserva site ${p.codigo} - ${h.nome} - Quarto ${q.numero}`, valor: Math.round(num(d.recebido) * 100) / 100, forma: d.forma, reservaId: r.id });
+          db.lancamentos.push({ id: uid(), data: todayISO(), tipo: 'receita', categoria: 'Hospedagem', descricao: `${num(p.restante) > 0 ? 'Sinal' : 'Pagamento'} reserva site ${p.codigo} - ${h.nome} - Quarto ${q.numero}`, valor: Math.round(num(d.recebido) * 100) / 100, forma: d.forma, reservaId: r.id });
         }
         persist(`Pedido ${p.codigo} aprovado: reserva criada no quarto ${q.numero}.`);
         Nuvem.marcarPedido(p.codigo, { status: 'aprovado', reservaId: r.id })
@@ -1339,7 +1361,7 @@
     'ped-ver': d => verPedido(d.id),
     'ped-recusar': d => {
       const p = getPedido(d.id);
-      confirmar(`Recusar o pedido <b>${esc(p.codigo)}</b> de <b>${esc(p.hospede?.nome)}</b> (${fmtDate(p.inicio)} a ${fmtDate(p.fim)})? Avise o hóspede pelo WhatsApp.`, () => {
+      confirmar(`Recusar o pedido <b>${esc(p.codigo)}</b> de <b>${esc(p.hospede?.nome)}</b> (${fmtDate(p.inicio)} a ${fmtDate(p.fim)})? Avise o hóspede pelo WhatsApp.${pagoMP(p) ? ` <b>Este pedido já foi pago (${fmtMoney(p.mp.valor)}): faça a devolução no Mercado Pago.</b>` : ''}`, () => {
         Nuvem.marcarPedido(p.codigo, { status: 'recusado' })
           .then(() => toast(`Pedido ${p.codigo} recusado.`))
           .catch(err => toast('Não foi possível recusar: ' + Nuvem.mensagemErro(err), 'error'));
@@ -1714,9 +1736,10 @@
       let vistos = null;
       Nuvem.ouvirPedidos(lista => {
         pedidos = lista; pedidosErro = null; pedidosProntos = true;
-        const novos = pedidosPendentes().filter(p => vistos && !vistos.has(p.codigo));
-        vistos = new Set(lista.map(p => p.codigo));
-        novos.forEach(p => toast(`Nova reserva pelo site: ${p.hospede?.nome || p.codigo}`));
+        const chave = p => p.codigo + '|' + p.status;
+        const novos = pedidosPendentes().filter(p => vistos && !vistos.has(chave(p)));
+        vistos = new Set(lista.map(chave));
+        novos.forEach(p => toast(p.status === 'pago' ? `Reserva paga pelo site: ${p.hospede?.nome || p.codigo}` : `Nova reserva pelo site: ${p.hospede?.nome || p.codigo}`));
         if (modalRoot.innerHTML) renderPendente = true; else render();
       }, err => { pedidosErro = err; pedidosProntos = true; render(); });
     } catch (err) {

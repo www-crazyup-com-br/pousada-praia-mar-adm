@@ -1,0 +1,23 @@
+# Servidor de pagamento (Cloudflare Workers, plano gratuito).
+# Publicar: npx wrangler deploy   ·   Senhas: npx wrangler secret put NOME
+name = "pousada-praia-mar-pagamentos"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+[vars]
+SITE_URL = "https://gleidson-desenvolvimento.github.io/pousada-praia-mar/"
+# endereços do site que podem pedir pagamento, e para onde o hóspede volta
+ORIGENS = "https://gleidson-desenvolvimento.github.io,http://localhost:8765,http://127.0.0.1:8765"
+RETORNOS = "https://gleidson-desenvolvimento.github.io/pousada-praia-mar/,http://localhost:8765/pousada-praia-mar/,http://127.0.0.1:8765/pousada-praia-mar/"
+# Firebase (identificadores públicos, os mesmos de js/firebase-config.js)
+FIREBASE_PROJETO = "pousada-praia-mar"
+FIREBASE_API_KEY = "AIzaSyCod01eGg8mCwVEk4jWBYr-IWWO1E3mBOg"
+ROBO_EMAIL = "robo-pagamentos@pousada-praia-mar.firebaseapp.com"
+
+# todo dia às 4h (horário de Brasília): expira pedidos sem pagamento
+[triggers]
+crons = ["0 7 * * *"]
+
+[observability]
+enabled = true

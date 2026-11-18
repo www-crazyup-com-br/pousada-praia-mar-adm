@@ -10,6 +10,11 @@ service cloud.firestore {
     function ehDono() {
       return logado() && exists(caminhoAcesso()) && get(caminhoAcesso()).data.dono == request.auth.uid;
     }
+    // Usuário robô do servidor de pagamentos (Cloudflare, pasta pagamentos/).
+    // Só mexe nos pedidos do site e nas datas ocupadas.
+    function ehRobo() {
+      return logado() && request.auth.uid == 'ypc4pYcyJ5e54SW3pEWiO8v0n8i2';
+    }
 
     // Registro de quem é o administrador. Criado uma única vez, no primeiro acesso.
     match /sistema/acesso {
@@ -43,14 +48,15 @@ service cloud.firestore {
     // sem nenhum dado de hóspede. Qualquer um lê; só o administrador grava.
     match /publico/ocupacao {
       allow get: if true;
-      allow write: if ehDono();
+      allow write: if ehDono() || ehRobo();
     }
 
     // Pedidos de reserva feitos pelo site. Qualquer visitante pode CRIAR um pedido
     // (com os campos conferidos abaixo); só o administrador lê, altera ou apaga.
+    // O robô de pagamentos cria os pedidos pagos pelo Mercado Pago e marca o pagamento.
     match /pedidos_site/{codigo} {
-      allow create: if pedidoValido(codigo);
-      allow read, update, delete: if ehDono();
+      allow create: if pedidoValido(codigo) || ehRobo();
+      allow read, update, delete: if ehDono() || ehRobo();
     }
 
     function texto(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }

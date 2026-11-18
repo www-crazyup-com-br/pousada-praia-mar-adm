@@ -3,3 +3,6 @@ Desktop.ini
 .DS_Store
 .vscode/
 *.log
+node_modules/
+.firebase/
+firebase-debug.log

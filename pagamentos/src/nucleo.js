@@ -1,0 +1,247 @@
+/* =====================================================================
+   Regras do pagamento online (roda no Cloudflare e no Node, para testar)
+   ---------------------------------------------------------------------
+   - lerConfig: carrega o js/config.js publicado do site (window.PM_CONFIG)
+   - calcular: o MESMO cálculo da reserva do site (js/booking.js → quote)
+   - validarPedido: confere os dados enviados pelo site
+   - montarPreferencia: cobrança do Checkout Pro do Mercado Pago
+   - assinaturaValida: confere o x-signature das notificações do Mercado Pago
+   - resumoPagamento / proximoStatus: o que gravar no pedido a cada aviso
+   O valor cobrado é SEMPRE calculado aqui, nunca o que o navegador mandou.
+   ===================================================================== */
+import JSON5 from "json5";
+
+/* ---------------- config do site ----------------
+   O config.js é um objeto JavaScript simples (window.PM_CONFIG = {...}),
+   lido como JSON5: aceita comentários, chaves sem aspas e vírgula no fim. */
+export function lerConfig(texto) {
+  const ini = texto.indexOf("{", texto.indexOf("PM_CONFIG"));
+  const fim = texto.lastIndexOf("}");
+  if (ini < 0 || fim < ini) throw new Error("config.js do site sem PM_CONFIG");
+  const C = JSON5.parse(texto.slice(ini, fim + 1));
+  if (!Array.isArray(C.quartos)) throw new Error("config.js do site sem quartos");
+  return C;
+}
+
+/* ---------------- datas (sempre "AAAA-MM-DD", sem fuso) ---------------- */
+const RE_DATA = /^\d{4}-\d{2}-\d{2}$/;
+export const somarDias = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+export const noitesEntre = (a, b) => Math.round((Date.parse(b + "T12:00:00Z") - Date.parse(a + "T12:00:00Z")) / 86400000);
+// hoje no horário de Brasília
+export const hojeBR = (agora = new Date()) => new Date(agora.getTime() - 3 * 3600000).toISOString().slice(0, 10);
+const ddmm = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+const diaMes = (iso) => `${Number(iso.slice(8, 10))} ${MESES[Number(iso.slice(5, 7)) - 1]}`; // "10 jun": o Mercado Pago apaga as barras do título
+const centavos = (v) => Math.round(v * 100) / 100;
+
+/* ---------------- tarifas (espelho do js/booking.js do site) ---------------- */
+function temporada(C, iso) {
+  const md = iso.slice(5);
+  for (const t of C.temporadas || []) {
+    if (t.inicio.length > 5) { if (iso >= t.inicio && iso <= t.fim) return t; }
+    else if (t.inicio <= t.fim) { if (md >= t.inicio && md <= t.fim) return t; }
+    else if (md >= t.inicio || md <= t.fim) return t; // período que vira o ano
+  }
+  return null;
+}
+const novaTarifa = (C) => (C.novaTarifa && C.novaTarifa.inicio ? C.novaTarifa : null);
+const naNova = (C, iso) => { const N = novaTarifa(C); return !!N && iso >= N.inicio; };
+function precoNoite(C, quarto, iso) {
+  const s = temporada(C, iso);
+  if (s && s.preco) return s.preco;
+  const N = novaTarifa(C);
+  const base = (naNova(C, iso) && N.precos && N.precos[quarto.id]) || quarto.preco;
+  return Math.round(base * ((s && s.multiplicador) || 1));
+}
+function pagantesNoite(C, iso, adultos) {
+  const s = temporada(C, iso);
+  const min = s && s.preco ? (s.minPagantes || 1) : (C.minPagantes || 1);
+  return Math.max(adultos, min);
+}
+const temPreco = (C, iso) => !C.tarifaValidaAte || iso <= C.tarifaValidaAte || !!temporada(C, iso) || naNova(C, iso);
+function minimoNoites(C, inicio, fim) {
+  let min = C.minNoitesPadrao || 1, motivo = null;
+  for (let d = inicio; d < fim; d = somarDias(d, 1)) {
+    const s = temporada(C, d);
+    if (s && s.minNoites > min) { min = s.minNoites; motivo = s.nome; }
+  }
+  return { min, motivo };
+}
+
+/* Valores da reserva. modo: "sinal" | "integral" */
+export function calcular(C, p) {
+  const quarto = C.quartos.find((q) => q.id === p.quarto);
+  if (!quarto) throw erro("Quarto não encontrado.");
+  const noites = noitesEntre(p.inicio, p.fim);
+  let diarias = 0;
+  for (let d = p.inicio; d < p.fim; d = somarDias(d, 1)) {
+    if (!temPreco(C, d)) throw erro(`A noite de ${ddmm(d)} ainda não tem valor no site.`);
+    diarias += precoNoite(C, quarto, d) * pagantesNoite(C, d, p.adultos);
+  }
+  const pessoas = p.adultos + p.criancas;
+  const extras = (C.extras || []).filter((e) => p.extras.includes(e.id))
+    .map((e) => ({ id: e.id, nome: e.nome, valor: e.tipo === "pessoa" ? e.preco * pessoas : e.preco }));
+  const total = centavos(diarias + extras.reduce((s, e) => s + e.valor, 0));
+  const agora = p.modo === "integral" ? total : centavos(total * C.sinal);
+  return { quarto, noites, diarias, extras, total, agora, restante: centavos(total - agora) };
+}
+
+/* ---------------- validação do que o site mandou ---------------- */
+export function erro(msg, status = 400) { const e = new Error(msg); e.status = status; return e; }
+const txt = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+
+export function validarPedido(C, b, hoje = hojeBR()) {
+  if (!b || typeof b !== "object") throw erro("Pedido inválido.");
+  const codigo = String(b.codigo || "");
+  if (!/^PM[A-Z0-9]{6}$/.test(codigo)) throw erro("Código da reserva inválido.");
+  const p = {
+    codigo,
+    quarto: String(b.quarto || ""),
+    inicio: String(b.inicio || ""), fim: String(b.fim || ""),
+    adultos: Number(b.adultos), criancas: Number(b.criancas || 0),
+    extras: Array.isArray(b.extras) ? b.extras.map(String).slice(0, 10) : [],
+    modo: b.modo === "integral" ? "integral" : "sinal",
+    hospede: {
+      nome: txt(b.hospede?.nome, 120), email: txt(b.hospede?.email, 120), telefone: txt(b.hospede?.telefone, 30),
+      cpf: txt(b.hospede?.cpf, 20), cidade: txt(b.hospede?.cidade, 80), chegada: txt(b.hospede?.chegada, 60),
+      ocasiao: txt(b.hospede?.ocasiao, 60), obs: txt(b.hospede?.obs, 1000),
+    },
+  };
+  if (!RE_DATA.test(p.inicio) || !RE_DATA.test(p.fim) || p.fim <= p.inicio) throw erro("Datas inválidas.");
+  if (p.inicio < hoje) throw erro("A data de entrada já passou.");
+  const n = noitesEntre(p.inicio, p.fim);
+  if (n > 30) throw erro("Para estadias com mais de 30 noites, fale com a pousada no WhatsApp.");
+  if (!Number.isInteger(p.adultos) || p.adultos < 1 || !Number.isInteger(p.criancas) || p.criancas < 0) throw erro("Número de hóspedes inválido.");
+  const quarto = C.quartos.find((q) => q.id === p.quarto);
+  if (!quarto) throw erro("Quarto não encontrado.");
+  if (p.adultos + p.criancas > quarto.capacidade) throw erro(`${quarto.nome} acomoda até ${quarto.capacidade} pessoas.`);
+  const { min, motivo } = minimoNoites(C, p.inicio, p.fim);
+  if (n < min) throw erro(`Nesse período${motivo ? ` (${motivo})` : ""} a estadia mínima é de ${min} noites.`);
+  const h = p.hospede;
+  if (h.nome.length < 3) throw erro("Informe o nome completo.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(h.email)) throw erro("E-mail inválido.");
+  if (h.telefone.replace(/\D/g, "").length < 10) throw erro("WhatsApp inválido.");
+  return p;
+}
+
+/* Quantas unidades do quarto estão ocupadas em cada noite (bloqueios do site,
+   datas publicadas pelo painel e pedidos já pagos). */
+export function quartoLivre(C, p, ocupadas) {
+  const quarto = C.quartos.find((q) => q.id === p.quarto);
+  const lista = [...(C.bloqueios || []), ...ocupadas].filter((o) => o && o.quarto === p.quarto);
+  for (let d = p.inicio; d < p.fim; d = somarDias(d, 1)) {
+    const usadas = lista.filter((o) => o.inicio <= d && d < o.fim).length;
+    if (usadas >= (quarto.unidades || 1)) return false;
+  }
+  return true;
+}
+
+/* ---------------- Mercado Pago: cobrança (Checkout Pro) ---------------- */
+function telefoneMP(tel) {
+  let d = String(tel || "").replace(/\D/g, "");
+  if (d.length >= 12 && d.startsWith("55")) d = d.slice(2);
+  return d.length >= 10 ? { area_code: d.slice(0, 2), number: d.slice(2) } : undefined;
+}
+
+export function montarPreferencia(C, p, v, { retorno, notificacao, agora = new Date(), minutos = 60, parcelasMax = 12 }) {
+  const [nome, ...resto] = p.hospede.nome.split(/\s+/);
+  const cpf = p.hospede.cpf.replace(/\D/g, "");
+  const expira = new Date(agora.getTime() + minutos * 60000).toISOString().replace("Z", "-00:00");
+  const volta = (st) => `${retorno}${retorno.includes("?") ? "&" : "?"}retorno=mp&reserva=${p.codigo}&situacao=${st}`;
+  const pref = {
+    items: [{
+      id: p.codigo,
+      title: `Reserva ${v.quarto.nome} · ${diaMes(p.inicio)} a ${diaMes(p.fim)}`.slice(0, 250),
+      description: `${C.pousada?.nome || "Pousada"} · ${v.noites} noite(s) · ${p.modo === "integral" ? "valor integral" : `sinal de ${Math.round(C.sinal * 100)}%`}`,
+      category_id: "travels",
+      quantity: 1,
+      currency_id: "BRL",
+      unit_price: v.agora,
+    }],
+    payer: {
+      name: nome, surname: resto.join(" ") || undefined, email: p.hospede.email,
+      phone: telefoneMP(p.hospede.telefone),
+      identification: cpf.length === 11 ? { type: "CPF", number: cpf } : undefined,
+    },
+    external_reference: p.codigo,
+    notification_url: notificacao,
+    back_urls: { success: volta("aprovado"), pending: volta("pendente"), failure: volta("falhou") },
+    payment_methods: { excluded_payment_types: [{ id: "ticket" }, { id: "atm" }], installments: parcelasMax },
+    statement_descriptor: "POUSADA PRAIA MAR",
+    expires: true,
+    expiration_date_from: agora.toISOString().replace("Z", "-00:00"),
+    expiration_date_to: expira,
+    date_of_expiration: expira, // validade do Pix
+    metadata: { reserva: p.codigo, modo: p.modo },
+  };
+  if (/^https:/.test(retorno)) pref.auto_return = "approved"; // volta sozinho ao site depois de aprovado
+  return pref;
+}
+
+/* ---------------- Mercado Pago: notificações ---------------- */
+/* x-signature: "ts=...,v1=..." ; manifesto "id:<data.id>;request-id:<x-request-id>;ts:<ts>;" */
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+export async function assinaturaValida({ assinatura, requestId, dataId, segredo }) {
+  if (!assinatura || !segredo) return false;
+  const partes = Object.fromEntries(String(assinatura).split(",").map((x) => x.trim().split("=").map((s) => s.trim())));
+  if (!partes.ts || !partes.v1) return false;
+  const id = /^[a-z0-9]+$/i.test(String(dataId || "")) ? String(dataId).toLowerCase() : String(dataId || "");
+  let manifesto = "";
+  if (id) manifesto += `id:${id};`;
+  if (requestId) manifesto += `request-id:${requestId};`;
+  manifesto += `ts:${partes.ts};`;
+  const te = new TextEncoder();
+  const chave = await crypto.subtle.importKey("raw", te.encode(segredo), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const esperado = hex(await crypto.subtle.sign("HMAC", chave, te.encode(manifesto)));
+  const v1 = String(partes.v1).toLowerCase();
+  if (v1.length !== esperado.length) return false;
+  let dif = 0;
+  for (let i = 0; i < v1.length; i++) dif |= v1.charCodeAt(i) ^ esperado.charCodeAt(i); // comparação em tempo constante
+  return dif === 0;
+}
+
+/* id do pagamento em qualquer formato de aviso (webhook novo ou IPN antigo) */
+export function idDoAviso(query = {}, corpo = {}) {
+  const tipo = query.type || query.topic || corpo.type || corpo.topic || "";
+  if (tipo !== "payment") return null;
+  const id = query["data.id"] || corpo.data?.id || query.id || corpo.id;
+  return id ? String(id) : null;
+}
+
+const FORMA = { pix: "Pix", credit_card: "Cartão de crédito", debit_card: "Cartão de débito", account_money: "Saldo Mercado Pago", digital_currency: "Linha de Crédito Mercado Pago", prepaid_card: "Cartão pré-pago", bank_transfer: "Pix" };
+
+export function resumoPagamento(pg) {
+  const tipo = pg.payment_type_id || "";
+  return {
+    pagamentoId: String(pg.id),
+    status: pg.status || "",
+    statusDetalhe: pg.status_detail || "",
+    forma: FORMA[pg.payment_method_id] || FORMA[tipo] || tipo || "",
+    metodo: pg.payment_method_id || "",
+    tipo,
+    parcelas: pg.installments || 1,
+    valor: Number(pg.transaction_amount) || 0,
+    valorPagoHospede: Number(pg.transaction_details?.total_paid_amount) || Number(pg.transaction_amount) || 0,
+    liquido: Number(pg.transaction_details?.net_received_amount) || 0,
+    aprovadoEm: pg.date_approved || null,
+    teste: pg.live_mode === false,
+  };
+}
+
+/* Novo status do pedido a partir do pagamento. Um pagamento recusado depois
+   de um aprovado (nova tentativa) não desfaz o aprovado. */
+export function proximoStatus(pedido, mp) {
+  const atual = pedido.status;
+  const jaAprovado = pedido.mp && pedido.mp.status === "approved" && pedido.mp.pagamentoId !== mp.pagamentoId;
+  if (jaAprovado && mp.status !== "approved") return { status: atual, gravarMp: false };
+  if (mp.status === "approved") {
+    const divergente = mp.valor + 0.01 < Number(pedido.pagoAgora || 0);
+    if (divergente) return { status: atual, gravarMp: true, divergencia: true };
+    return { status: ["aguardando-pagamento", "expirado"].includes(atual) ? "pago" : atual, gravarMp: true };
+  }
+  if (["refunded", "charged_back", "cancelled"].includes(mp.status) && pedido.mp?.status === "approved") {
+    return { status: atual === "pago" ? "estornado" : atual, gravarMp: true };
+  }
+  return { status: atual, gravarMp: true };
+}
+

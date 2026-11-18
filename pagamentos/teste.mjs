@@ -1,0 +1,92 @@
+/* Testes das regras do pagamento (node teste.mjs). Usa o js/config.js do site
+   ao lado (pasta "site pousada praia mar") ou o publicado, se não achar. */
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
+import assert from "assert";
+import { fileURLToPath } from "url";
+import * as N from "./src/nucleo.js";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+(async () => {
+  const local = path.join(__dirname, "..", "..", "site pousada praia mar", "js", "config.js");
+  const texto = fs.existsSync(local) ? fs.readFileSync(local, "utf8")
+    : await (await fetch("https://gleidson-desenvolvimento.github.io/pousada-praia-mar/js/config.js")).text();
+  const C = N.lerConfig(texto);
+  let ok = 0;
+  const t = async (nome, fn) => { await fn(); ok++; console.log("✓", nome); };
+  const hosp = { nome: "Maria da Silva", email: "maria@example.com", telefone: "(73) 99999-0000", cpf: "", cidade: "", chegada: "", ocasiao: "", obs: "" };
+  const ped = (o) => N.validarPedido(C, { codigo: "PMABC234", quarto: "maion", adultos: 2, criancas: 0, extras: [], modo: "sinal", hospede: hosp, ...o }, "2026-11-17");
+
+  await t("tarifa dos quartos: mínimo de 2 pessoas", () => {
+    assert.strictEqual(N.calcular(C, ped({ inicio: "2026-12-10", fim: "2026-12-12", adultos: 1 })).total, 500);
+    assert.strictEqual(N.calcular(C, ped({ inicio: "2026-12-10", fim: "2026-12-12", adultos: 3 })).total, 750);
+  });
+  await t("Réveillon por pessoa, com noites normais antes", () => {
+    assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2026-12-25", fim: "2026-12-28", adultos: 1 })).total, 1900);
+  });
+  await t("nova tarifa de fevereiro e Carnaval", () => {
+    assert.strictEqual(N.calcular(C, ped({ inicio: "2027-02-01", fim: "2027-02-03", adultos: 1 })).total, 600);
+    assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2027-02-01", fim: "2027-02-03", adultos: 4 })).total, 1600);
+    assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2027-02-04", fim: "2027-02-07", adultos: 1 })).total, 3300);
+  });
+  await t("sinal de 50% e integral, extras", () => {
+    const s = N.calcular(C, ped({ inicio: "2026-12-10", fim: "2026-12-12", extras: ["transfer"] }));
+    assert.deepStrictEqual([s.total, s.agora, s.restante], [1600, 800, 800]);
+    const i = N.calcular(C, ped({ inicio: "2026-12-10", fim: "2026-12-12", modo: "integral" }));
+    assert.deepStrictEqual([i.total, i.agora, i.restante], [500, 500, 0]);
+  });
+  await t("validações", () => {
+    assert.throws(() => ped({ inicio: "2027-02-05", fim: "2027-02-07" }), /mínima é de 3/);
+    assert.throws(() => ped({ inicio: "2026-11-10", fim: "2026-11-12" }), /já passou/);
+    assert.throws(() => ped({ quarto: "hahau", inicio: "2026-12-10", fim: "2026-12-12", adultos: 3 }), /acomoda até 2/);
+    assert.throws(() => ped({ inicio: "2026-12-10", fim: "2026-12-12", hospede: { ...hosp, email: "x" } }), /E-mail/);
+    assert.throws(() => ped({ codigo: "XX1", inicio: "2026-12-10", fim: "2026-12-12" }), /Código/);
+  });
+  await t("quarto ocupado", () => {
+    const p = ped({ inicio: "2026-12-10", fim: "2026-12-12" });
+    assert.strictEqual(N.quartoLivre(C, p, []), true);
+    assert.strictEqual(N.quartoLivre(C, p, [{ quarto: "maion", inicio: "2026-12-11", fim: "2026-12-13" }]), false);
+    assert.strictEqual(N.quartoLivre(C, p, [{ quarto: "maion", inicio: "2026-12-12", fim: "2026-12-14" }]), true); // sai no dia em que o outro entra
+  });
+  await t("cobrança do Mercado Pago", () => {
+    const p = ped({ inicio: "2026-12-10", fim: "2026-12-12" });
+    const v = N.calcular(C, p);
+    const pref = N.montarPreferencia(C, p, v, { retorno: "https://site/", notificacao: "https://fn/webhook", agora: new Date("2026-11-17T12:00:00Z") });
+    assert.strictEqual(pref.items[0].unit_price, 250);
+    assert.strictEqual(pref.external_reference, "PMABC234");
+    assert.deepStrictEqual(pref.payment_methods.excluded_payment_types, [{ id: "ticket" }, { id: "atm" }]);
+    assert.strictEqual(pref.payment_methods.installments, 12);
+    assert.strictEqual(pref.auto_return, "approved");
+    assert.strictEqual(pref.back_urls.success, "https://site/?retorno=mp&reserva=PMABC234&situacao=aprovado");
+    assert.deepStrictEqual(pref.payer.phone, { area_code: "73", number: "999990000" });
+    assert.strictEqual(pref.expiration_date_to, "2026-11-17T13:00:00.000-00:00");
+  });
+  await t("assinatura do aviso (x-signature)", async () => {
+    const segredo = "abc123", ts = "1742505638683", requestId = "req-1", dataId = "123456";
+    const v1 = crypto.createHmac("sha256", segredo).update(`id:${dataId};request-id:${requestId};ts:${ts};`).digest("hex");
+    assert.strictEqual(await N.assinaturaValida({ assinatura: `ts=${ts},v1=${v1}`, requestId, dataId, segredo }), true);
+    assert.strictEqual(await N.assinaturaValida({ assinatura: `ts=${ts},v1=${v1}`, requestId, dataId: "999", segredo }), false);
+    assert.strictEqual(await N.assinaturaValida({ assinatura: `ts=${ts},v1=00`, requestId, dataId, segredo }), false);
+  });
+  await t("formato dos avisos", () => {
+    assert.strictEqual(N.idDoAviso({ type: "payment", "data.id": "77" }, {}), "77");
+    assert.strictEqual(N.idDoAviso({ topic: "payment", id: "78" }, {}), "78");
+    assert.strictEqual(N.idDoAviso({}, { type: "payment", data: { id: 79 } }), "79");
+    assert.strictEqual(N.idDoAviso({ topic: "merchant_order", id: "1" }, {}), null);
+  });
+  await t("status do pedido a cada pagamento", () => {
+    const pg = (status, id = 1, valor = 250) => N.resumoPagamento({ id, status, transaction_amount: valor, payment_method_id: "pix", payment_type_id: "bank_transfer", installments: 1 });
+    const base = { status: "aguardando-pagamento", pagoAgora: 250 };
+    assert.strictEqual(N.proximoStatus(base, pg("pending")).status, "aguardando-pagamento");
+    assert.strictEqual(N.proximoStatus(base, pg("approved")).status, "pago");
+    assert.strictEqual(N.proximoStatus({ ...base, status: "expirado" }, pg("approved")).status, "pago");
+    assert.strictEqual(N.proximoStatus(base, pg("approved", 1, 100)).divergencia, true);
+    const pago = { status: "pago", pagoAgora: 250, mp: pg("approved", 1) };
+    assert.strictEqual(N.proximoStatus(pago, pg("rejected", 2)).gravarMp, false); // nova tentativa recusada não desfaz
+    assert.strictEqual(N.proximoStatus(pago, pg("refunded", 1)).status, "estornado");
+    assert.strictEqual(N.proximoStatus({ ...pago, status: "aprovado" }, pg("refunded", 1)).status, "aprovado");
+    assert.strictEqual(pg("approved").forma, "Pix");
+  });
+  console.log(`\n${ok} grupos de testes passaram.`);
+})().catch((e) => { console.error("✗", e.message); process.exit(1); });

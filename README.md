@@ -58,3 +58,38 @@ Os valores de `firebaseConfig` são identificadores públicos do projeto, não s
 - A sessão termina ao fechar o navegador ou após 30 minutos sem uso.
 - Os dados não ficam gravados no aparelho depois de sair.
 - O backup em planilha não inclui usuário nem senha.
+
+## Pagamento online (Mercado Pago)
+
+O site cobra as reservas pelo **Mercado Pago (Checkout Pro)**: o hóspede escolhe sinal de 50% ou valor integral
+e paga com Pix, cartão de crédito (até 12x), cartão de débito ou saldo do Mercado Pago. Boleto fica desligado.
+Quem conversa com o Mercado Pago é um pequeno servidor no **Cloudflare Workers** (plano gratuito, sem cartão),
+na pasta `pagamentos/`. O Firebase continua no plano gratuito (Spark), só guardando os dados.
+
+| Endereço | O que faz |
+|---|---|
+| `POST /criar` | Recebe a reserva do site, recalcula o valor com o `js/config.js` publicado, grava o pedido em `pedidos_site` e devolve o link do checkout |
+| `POST /webhook` | Recebe o aviso de pagamento, consulta o pagamento na API do Mercado Pago, marca o pedido como **pago** e bloqueia as datas no calendário do site |
+| todo dia às 4h | Marca como **expirado** o pedido que ficou mais de 24 horas sem pagamento |
+
+O servidor entra no Firebase com um usuário **robô** (Authentication, e-mail `robo-pagamentos@pousada-praia-mar.firebaseapp.com`).
+As regras do banco (`firestore.rules`, função `ehRobo`) só deixam esse usuário mexer em `pedidos_site` e `publico/ocupacao`.
+Não apague esse usuário em Authentication.
+
+No painel, em **Reservas do site**, o filtro **Para aprovar** mostra os pedidos pagos: é só aprovar para virar reserva
+(o valor e a forma de pagamento já vêm preenchidos).
+
+### Configuração (uma vez), na pasta `pagamentos`
+1. Conta gratuita no Cloudflare e login neste computador: `npx wrangler login`.
+2. Mercado Pago: em https://www.mercadopago.com.br/developers, **Suas integrações → Criar aplicação** (Checkout Pro).
+3. Senhas (cada comando pede o valor; cole e tecle Enter):
+   - `npx wrangler secret put MP_ACCESS_TOKEN` → Access Token do Mercado Pago
+   - `npx wrangler secret put MP_WEBHOOK_SECRET` → assinatura secreta dos Webhooks
+   - `ROBO_SENHA` → senha do usuário robô (gravada junto com a criação do usuário)
+4. Publicar: `npm install` e `npx wrangler deploy`. O endereço fica `https://pousada-praia-mar-pagamentos.<sua-conta>.workers.dev`.
+5. Mercado Pago → sua aplicação → **Webhooks**: URL `https://pousada-praia-mar-pagamentos.<sua-conta>.workers.dev/webhook`, evento **Pagamentos**.
+6. Site: em `js/config.js`, `mercadoPago.funcaoUrl` = `https://pousada-praia-mar-pagamentos.<sua-conta>.workers.dev/criar`.
+7. Parcelamento sem juros (até 6x): configurado na conta do Mercado Pago.
+
+Para trocar as credenciais de teste pelas de produção, rode de novo `npx wrangler secret put MP_ACCESS_TOKEN` com o novo Access Token.
+Testes das regras: `node teste.mjs` (na pasta `pagamentos`). Registros do servidor: `npx wrangler tail`.
