@@ -92,6 +92,15 @@ Proteções contra erro:
   **não** vira reserva sozinho e aparece em **Reservas do site → Precisa de atenção**, com o motivo. Aprove manualmente
   (escolhendo outro quarto, se for o caso) ou marque o alerta como resolvido.
 
+**Cancelar reserva (um clique).** Em **Reservas**, o botão 🚫 abre "Cancelar reserva": mostra o valor pago e a regra da
+política (devolução integral até 7 dias, ou 3 em datas especiais; depois, a pousada retém `cancelamentoRetencao` = 50%,
+no `js/config.js` do site) e sugere quanto devolver. O valor pode ser mudado na hora. Ao confirmar:
+- se foi paga pelo Mercado Pago, o valor é **devolvido na hora** pelo servidor (`POST /estornar`, que só aceita o login do
+  administrador; uma chave por cancelamento evita devolver duas vezes);
+- a reserva é **arquivada** (some de todas as listas e fica em **Reservas → Canceladas (arquivo)**, com devolvido e retido);
+- o financeiro perde os lançamentos da reserva e fica só com a **retenção**, se houver;
+- o pedido do site vai para **Cancelados (arquivo)** e as datas ficam livres no site.
+
 ### Configuração (uma vez), na pasta `pagamentos`
 1. Conta gratuita no Cloudflare e login neste computador: `npx wrangler login`.
 2. Mercado Pago: em https://www.mercadopago.com.br/developers, **Suas integrações → Criar aplicação** (Checkout Pro).

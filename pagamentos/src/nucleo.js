@@ -229,6 +229,7 @@ export function resumoPagamento(pg) {
     parcelas: pg.installments || 1,
     valor: Number(pg.transaction_amount) || 0,
     valorPagoHospede: Number(pg.transaction_details?.total_paid_amount) || Number(pg.transaction_amount) || 0,
+    devolvido: Number(pg.transaction_amount_refunded) || 0,
     liquido: Number(pg.transaction_details?.net_received_amount) || 0,
     aprovadoEm: pg.date_approved || null,
     teste: pg.live_mode === false,
@@ -243,6 +244,7 @@ export function proximoStatus(pedido, mp) {
   const atual = pedido.status;
   const outroAprovado = pedido.mp && pedido.mp.status === "approved" && pedido.mp.pagamentoId !== mp.pagamentoId;
   if (outroAprovado) return { status: atual, gravarMp: false, duplicado: mp.status === "approved" };
+  if (atual === "cancelado") return { status: atual, gravarMp: true }; // reserva cancelada pelo painel: só atualiza o pagamento
   if (mp.status === "approved") {
     if (mp.valor + 0.01 < Number(pedido.pagoAgora || 0)) {
       return { status: atual, gravarMp: true, divergencia: true, alerta: "O valor pago no Mercado Pago é menor que o da reserva. Confira antes de confirmar." };

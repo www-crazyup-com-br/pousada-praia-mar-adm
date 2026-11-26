@@ -26,7 +26,7 @@ const lista = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Bool
 function cors(req, env) {
   const origem = req.headers.get("Origin") || "";
   return lista(env.ORIGENS).includes(origem)
-    ? { "Access-Control-Allow-Origin": origem, "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400", Vary: "Origin" }
+    ? { "Access-Control-Allow-Origin": origem, "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization", "Access-Control-Max-Age": "86400", Vary: "Origin" }
     : {};
 }
 const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...extra } });
@@ -242,6 +242,78 @@ async function webhook(req, env) {
   }
 }
 
+/* ======================= POST /estornar (painel ADM) =======================
+   Cancela a reserva devolvendo o valor (total ou parcial) pelo Mercado Pago.
+   Só aceita a conta do administrador: o login do painel (Firebase) é conferido
+   no Google e o usuário tem que ser o dono gravado em sistema/acesso.
+   "chave" (uma por cancelamento) evita devolver duas vezes num clique repetido. */
+async function estornar(req, env) {
+  const h = cors(req, env);
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
+  if (req.method !== "POST") return json({ erro: "Use POST." }, 405, h);
+  try {
+    const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    if (!token) throw N.erro("Acesso negado.", 401);
+    const r = await fetch(`${env.IDENTITY_URL || "https://identitytoolkit.googleapis.com/v1"}/accounts:lookup?key=${env.FIREBASE_API_KEY}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idToken: token }), signal: AbortSignal.timeout(10000),
+    });
+    const quem = await r.json().catch(() => ({}));
+    const uid = quem.users?.[0]?.localId;
+    if (!r.ok || !uid) throw N.erro("Sua sessão expirou. Entre de novo no painel.", 401);
+    const db = new Firestore(env);
+    const acesso = await db.ler("sistema/acesso");
+    if (!acesso || acesso.dados.dono !== uid) throw N.erro("Acesso negado.", 403);
+
+    const corpo = await req.json().catch(() => ({}));
+    const codigo = String(corpo.codigo || ""), chave = String(corpo.chave || "").slice(0, 64);
+    const valor = Math.round(Number(corpo.valor) * 100) / 100;
+    if (!/^PM[A-Z0-9]{6}$/.test(codigo) || !chave) throw N.erro("Pedido inválido.");
+    if (!(valor > 0)) throw N.erro("Informe o valor a devolver.");
+    const doc = await db.ler(`pedidos_site/${codigo}`);
+    if (!doc) throw N.erro("Pedido não encontrado.", 404);
+    const p = doc.dados;
+    if (p.cancelamento?.chave === chave) return json({ ok: true, devolvido: p.cancelamento.devolvido, repetido: true }, 200, h); // clique repetido
+    if (!p.mp?.pagamentoId) throw N.erro("Este pedido não foi pago pelo Mercado Pago.", 409);
+
+    // situação atual do pagamento no Mercado Pago (quanto ainda dá para devolver)
+    const auth = { Authorization: `Bearer ${env.MP_ACCESS_TOKEN}` };
+    const rp = await fetch(`${apiMP(env)}/v1/payments/${encodeURIComponent(p.mp.pagamentoId)}`, { headers: auth, signal: AbortSignal.timeout(15000) });
+    if (!rp.ok) throw N.erro("Não foi possível consultar o pagamento no Mercado Pago. Tente de novo.", 502);
+    const pg = await rp.json();
+    if (pg.status !== "approved") throw N.erro(`Este pagamento está "${pg.status}" no Mercado Pago e não pode ser devolvido por aqui.`, 409);
+    const disponivel = Math.round(((Number(pg.transaction_amount) || 0) - (Number(pg.transaction_amount_refunded) || 0)) * 100) / 100;
+    if (valor > disponivel + 0.009) throw N.erro(`O máximo que ainda dá para devolver é ${disponivel.toFixed(2).replace(".", ",")}.`, 409);
+
+    const parcial = valor < disponivel - 0.009;
+    const rr = await fetch(`${apiMP(env)}/v1/payments/${encodeURIComponent(p.mp.pagamentoId)}/refunds`, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json", "X-Idempotency-Key": `estorno-${codigo}-${chave}` },
+      body: JSON.stringify(parcial ? { amount: valor } : {}), signal: AbortSignal.timeout(20000),
+    });
+    const dev = await rr.json().catch(() => ({}));
+    if (!rr.ok) {
+      log("Mercado Pago recusou a devolução", { codigo, status: rr.status, resposta: dev });
+      throw N.erro(`O Mercado Pago não aceitou a devolução${dev.message ? `: ${dev.message}` : "."}`, 502);
+    }
+
+    const cancelamento = { devolvido: valor, devolucaoId: String(dev.id || ""), chave, em: new Date().toISOString(), viaMP: true };
+    for (let tentativa = 1; ; tentativa++) {
+      try {
+        const atual = tentativa === 1 ? doc : await db.ler(`pedidos_site/${codigo}`);
+        const mp = { ...atual.dados.mp, devolvido: Math.round(((Number(pg.transaction_amount_refunded) || 0) + valor) * 100) / 100, status: parcial ? "approved" : "refunded" };
+        await db.gravar([{ caminho: `pedidos_site/${codigo}`, dados: { status: "cancelado", cancelamento, mp, alertaResolvido: true },
+          campos: ["status", "cancelamento", "mp", "alertaResolvido"], condicao: { updateTime: atual.updateTime } }]);
+        break;
+      } catch (e) { if (e.conflito && tentativa < 4) continue; throw e; }
+    }
+    log("Devolução feita pelo painel", { codigo, valor, parcial });
+    return json({ ok: true, devolvido: valor }, 200, h);
+  } catch (e) {
+    if (!e.status) log("Erro ao devolver", { erro: String(e.stack || e) });
+    return json({ erro: e.status ? e.message : "Erro inesperado ao devolver. Confira no Mercado Pago antes de tentar de novo." }, e.status || 500, h);
+  }
+}
+
 /* ======================= todo dia: expirar pedidos ======================= */
 async function expirar(env) {
   const db = new Firestore(env);
@@ -261,6 +333,7 @@ export default {
     const { pathname } = new URL(req.url);
     if (pathname === "/criar") return criar(req, env);
     if (pathname === "/webhook") return webhook(req, env);
+    if (pathname === "/estornar") return estornar(req, env);
     if (pathname === "/") return texto("Pagamentos Pousada Praia Mar: ok");
     return texto("não encontrado", 404);
   },

@@ -295,8 +295,21 @@ const Nuvem = (() => {
   const publicarOcupacao = ocupado =>
     fs.doc('publico/ocupacao').set({ ocupado, atualizadoEm: firebase.firestore.FieldValue.serverTimestamp() });
 
+  /* Cancela uma reserva num único passo: arquiva a reserva, tira os lançamentos dela do
+     financeiro (e grava a retenção, se houver) e marca o pedido do site como cancelado. */
+  function cancelarReservaNaNuvem({ reserva, apagar = [], novo = null, pedido = null }) {
+    const lote = fs.batch();
+    lote.set(fs.collection('reservas').doc(reserva.id), limpar(reserva));
+    apagar.forEach(id => lote.delete(fs.collection('lancamentos').doc(id)));
+    if (novo) lote.set(fs.collection('lancamentos').doc(novo.id), limpar(novo));
+    if (pedido) lote.update(fs.doc('pedidos_site/' + pedido.codigo), { ...pedido.campos, tratadoEm: firebase.firestore.FieldValue.serverTimestamp() });
+    return lote.commit();
+  }
+  // Comprovante de login do administrador, para o servidor de pagamento conferir quem pede a devolução
+  const tokenAdmin = () => (auth && auth.currentUser ? auth.currentUser.getIdToken() : Promise.reject(new Error('Sua sessão expirou. Entre de novo.')));
+
   return {
-    ouvirPedidos, marcarPedido, apagarPedido, publicarOcupacao, aprovarPedidoNaNuvem,
+    ouvirPedidos, marcarPedido, apagarPedido, publicarOcupacao, aprovarPedidoNaNuvem, cancelarReservaNaNuvem, tokenAdmin,
     configurado, iniciar, mensagemErro, validarUsuario, validarSenha, forcaSenha, mascararEmail, pareceEmail, normUsuario,
     usuarioAtual, ehDono, sistemaCriado, entrar, criarAdministrador, enviarRecuperacao, sair, dadosUsuario, alterarAcesso,
     marcarAtividade, sessaoExpirada, carregarDados, salvar, ouvir, aoMudarStatus, emulador,

@@ -30,6 +30,7 @@
     checkout: { label: 'Finalizada', cls: 'gray' },
     cancelada: { label: 'Cancelada', cls: 'red' },
   };
+  const arredondar = v => Math.round(v * 100) / 100;
   const PED_STATUS = {
     'aguardando-pagamento': { label: 'Aguardando pagamento', cls: 'orange' },
     pago: { label: 'Pago · aprovar', cls: 'blue' },
@@ -37,6 +38,7 @@
     recusado: { label: 'Recusado', cls: 'red' },
     expirado: { label: 'Expirado (não pago)', cls: 'gray' },
     estornado: { label: 'Estornado', cls: 'red' },
+    cancelado: { label: 'Cancelado', cls: 'gray' },
   };
   const PAGTO_SITE = { 'pix-sinal': 'Pix · sinal', 'pix-total': 'Pix · integral', cartao: 'Cartão', 'mp-sinal': 'Mercado Pago · sinal', 'mp-integral': 'Mercado Pago · integral' };
   // situação do pagamento no Mercado Pago (pedido.mp.status)
@@ -737,6 +739,7 @@
     let lista = db.reservas.filter(r => {
       if (ui.resStatus === 'ativas' && !ativa(r)) return false;
       if (ui.resStatus && ui.resStatus !== 'ativas' && r.status !== ui.resStatus) return false;
+      if (!ui.resStatus && r.status === 'cancelada') return false; // canceladas ficam só no arquivo
       if (busca) {
         const q = getQuarto(r.quartoId);
         const alvo = (nomeHosp(r.hospedeId) + ' ' + (q?.numero || '')).toLowerCase();
@@ -756,7 +759,7 @@
           <td>${fmtDate(r.saida)}</td>
           <td>${noites(r)}</td>
           <td><b>${fmtMoney(valorReserva(r))}</b></td>
-          <td>${badge(RES_STATUS, r.status)}</td>
+          <td>${badge(RES_STATUS, r.status)}${r.cancelamento ? `<small>devolvido ${fmtMoney(r.cancelamento.devolvido)}${r.cancelamento.retido ? ` · retido ${fmtMoney(r.cancelamento.retido)}` : ''}<br>em ${fmtDate(r.cancelamento.em)}</small>` : ''}</td>
           <td>${acoesReserva(r)}</td></tr>`;
       }).join('')}
     </tbody></table>`;
@@ -788,7 +791,7 @@
       <div class="toolbar">
         <div class="search">${icon('search')}<input class="input" placeholder="Buscar por hóspede ou quarto…" data-filter="resBusca" value="${esc(ui.resBusca)}"></div>
         <select class="input" data-filter="resStatus">
-          ${[['ativas', 'Ativas (reservadas + hospedados)'], ['', 'Todas'], ['reservada', 'Reservadas'], ['checkin', 'Hospedados'], ['checkout', 'Finalizadas'], ['cancelada', 'Canceladas']]
+          ${[['ativas', 'Ativas (reservadas + hospedados)'], ['', 'Todas'], ['reservada', 'Reservadas'], ['checkin', 'Hospedados'], ['checkout', 'Finalizadas'], ['cancelada', 'Canceladas (arquivo)']]
             .map(([v, l]) => `<option value="${v}" ${ui.resStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
       </div>
@@ -874,7 +877,7 @@
   function tabelaPedidos() {
     if (pedidosErro) return vazio('alert', 'Não foi possível ler os pedidos do site: ' + esc(Nuvem.mensagemErro(pedidosErro)));
     const pend = new Set(pedidosPendentes().map(p => p.codigo));
-    const lista = pedidos.filter(p => !ui.pedStatus || (ui.pedStatus === 'acao' ? pend.has(p.codigo) : p.status === ui.pedStatus))
+    const lista = pedidos.filter(p => (!ui.pedStatus ? p.status !== 'cancelado' : ui.pedStatus === 'acao' ? pend.has(p.codigo) : p.status === ui.pedStatus))
       .sort((a, b) => (b.recebidoEm?.toMillis?.() || 0) - (a.recebidoEm?.toMillis?.() || 0));
     if (!lista.length) return vazio('globe', ui.pedStatus === 'acao' ? 'Nada precisa da sua atenção. As reservas pagas pelo site viram reserva sozinhas.' : 'Nenhum pedido encontrado.');
     return `<table><thead><tr><th>Recebido</th><th>Hóspede</th><th>Quarto</th><th>Estadia</th><th>Valores</th><th>Status</th><th class="t-right">Ações</th></tr></thead><tbody>
@@ -904,7 +907,7 @@
     <section class="card">
       <div class="toolbar">
         <select class="input" data-filter="pedStatus">
-          ${[['acao', `Precisa de atenção (${pedidosPendentes().length})`], ['aguardando-pagamento', 'Aguardando pagamento'], ['aprovado', 'Aprovados'], ['recusado', 'Recusados'], ['expirado', 'Expirados'], ['estornado', 'Estornados'], ['', 'Todos']]
+          ${[['acao', `Precisa de atenção (${pedidosPendentes().length})`], ['aguardando-pagamento', 'Aguardando pagamento'], ['aprovado', 'Aprovados'], ['recusado', 'Recusados'], ['expirado', 'Expirados'], ['estornado', 'Estornados'], ['cancelado', 'Cancelados (arquivo)'], ['', 'Todos']]
             .map(([v, l]) => `<option value="${v}" ${ui.pedStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
       </div>
@@ -1019,6 +1022,103 @@
       aprovandoAuto = false;
       if (repetirAuto) { repetirAuto = false; setTimeout(aprovarAutomaticos, 0); }
     }
+  }
+
+  /* ===== CANCELAMENTO ===== */
+  // Prazo de devolução integral (política do site): o geral ou o das datas especiais da estadia
+  function regraCancelamento(r, p) {
+    const C = window.PM_CONFIG || {};
+    let dias = C.cancelamentoDias ?? 7, especial = null;
+    for (let d = r.entrada; d < r.saida; d = addDays(d, 1)) {
+      const t = Tarifas.temporada(d);
+      if (t && t.cancelamentoDias != null && t.cancelamentoDias < dias) { dias = t.cancelamentoDias; especial = t.nome; }
+    }
+    const pagoEm = String(p?.mp?.aprovadoEm || '').slice(0, 10) || r.criadoEm || todayISO();
+    const passados = Math.max(0, diffDays(pagoEm, todayISO()));
+    const noPrazo = passados <= dias;
+    return { dias, especial, passados, noPrazo, retencao: noPrazo ? 0 : (C.cancelamentoRetencao ?? 0.5) };
+  }
+  async function devolverNoMercadoPago(codigo, valor, chave) {
+    const url = String(window.PM_CONFIG?.mercadoPago?.funcaoUrl || '').replace(/\/criar$/, '/estornar');
+    if (!url) throw new Error('O servidor de pagamento não está configurado no site.');
+    const token = await Nuvem.tokenAdmin();
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ codigo, valor, chave }), signal: AbortSignal.timeout(40000) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.erro || 'Não foi possível devolver pelo Mercado Pago.');
+    return j;
+  }
+  /* Cancelar reserva num clique: devolve pelo Mercado Pago (se foi paga por ele), arquiva a
+     reserva, libera as datas no site, ajusta o financeiro e tira o pedido das listas. */
+  function cancelarReserva(id) {
+    const r = getReserva(id);
+    if (!r) return;
+    const q = getQuarto(r.quartoId), hosp = nomeHosp(r.hospedeId);
+    const p = r.pedidoSite ? getPedido(r.pedidoSite) : null;
+    const lancs = db.lancamentos.filter(l => l.reservaId === r.id && l.tipo === 'receita');
+    const recebido = arredondar(lancs.reduce((s, l) => s + num(l.valor), 0));
+    const jaDevolvidoMP = p?.mp ? (p.mp.status === 'refunded' ? num(p.mp.valor) : num(p.mp.devolvido)) : 0;
+    const disponivelMP = p?.mp?.status === 'approved' ? arredondar(num(p.mp.valor) - jaDevolvidoMP) : 0;
+    const viaMP = disponivelMP > 0;
+    const base = viaMP ? disponivelMP : recebido;
+    const regra = regraCancelamento(r, p);
+    const devolvidoFora = !viaMP && jaDevolvidoMP > 0; // devolução feita direto no app do Mercado Pago
+    const sugerido = devolvidoFora ? Math.min(recebido, jaDevolvidoMP) : arredondar(base * (1 - regra.retencao));
+    const chave = uid();
+    const textoRegra = `Pago há ${regra.passados} dia(s). Devolução integral em até ${regra.dias} dias${regra.especial ? ` (${esc(regra.especial)})` : ''}: `
+      + (regra.noPrazo ? '<b>dentro do prazo, devolução integral</b>.' : `<b>fora do prazo, a pousada retém ${Math.round(regra.retencao * 100)}%</b>.`);
+    openModal({
+      title: 'Cancelar reserva',
+      submitText: viaMP ? 'Cancelar e devolver' : 'Cancelar reserva',
+      submitClass: 'danger',
+      body: `
+        <div class="summary">
+          <div><small>Hóspede</small>${esc(hosp)}</div><div><small>Quarto</small>${esc(q?.numero || '—')}</div>
+          <div><small>Estadia</small>${fmtDate(r.entrada)} → ${fmtDate(r.saida)}</div>
+          <div><small>${viaMP ? 'Pago pelo Mercado Pago' : 'Recebido (financeiro)'}</small>${fmtMoney(base)}${viaMP && p.mp.forma ? ` · ${esc(p.mp.forma)}` : ''}</div>
+          ${jaDevolvidoMP ? `<div><small>Já devolvido no Mercado Pago</small>${fmtMoney(jaDevolvidoMP)}</div>` : ''}
+        </div>
+        <p style="font-size:14px;line-height:1.6;margin:14px 0">${textoRegra}</p>
+        <div class="form-grid">
+          <label>Valor a devolver (R$)<input type="number" step="0.01" min="0" max="${base}" name="devolver" value="${sugerido}" required></label>
+          <div style="align-self:end;font-size:13px" class="muted" data-retido></div>
+        </div>
+        <p class="muted" style="font-size:13px;line-height:1.6;margin:12px 0 0">${icon('alert')} ${viaMP
+          ? '<b>O valor é devolvido agora pelo Mercado Pago para quem pagou. A devolução não pode ser desfeita.</b>'
+          : devolvidoFora ? `O pagamento já foi devolvido no Mercado Pago (${fmtMoney(jaDevolvidoMP)}). O sistema só registra o cancelamento.`
+          : 'Esta reserva não foi paga pelo Mercado Pago: faça a devolução por fora (Pix ou dinheiro). O sistema só registra.'}
+          A reserva sai das listas, as datas ficam livres no site e o financeiro é ajustado. Ela fica guardada em Reservas → Canceladas (arquivo).</p>`,
+      onOpen: form => {
+        const upd = () => { const v = num(form.elements.devolver.value); form.querySelector('[data-retido]').textContent = `Fica com a pousada: ${fmtMoney(Math.max(0, arredondar(base - v)))}`; };
+        form.elements.devolver.addEventListener('input', upd); upd();
+      },
+      onSubmit: (d, form) => {
+        const devolver = arredondar(num(d.devolver));
+        if (devolver < 0 || devolver > base + 0.009) return form.showError(`O valor a devolver vai de R$ 0 a ${fmtMoney(base)}.`), false;
+        const botao = form.querySelector('button[type=submit]');
+        botao.disabled = true; botao.textContent = viaMP && devolver > 0 ? 'Devolvendo…' : 'Cancelando…';
+        (async () => {
+          try {
+            if (viaMP && devolver > 0) await devolverNoMercadoPago(p.codigo, devolver, chave);
+            // financeiro: sai o que entrou desta reserva; fica só a parte retida (se houver)
+            const retido = arredondar(Math.max(0, recebido - (viaMP ? devolver + jaDevolvidoMP : devolver)));
+            const novo = retido > 0 ? { id: uid(), data: todayISO(), tipo: 'receita', categoria: 'Hospedagem',
+              descricao: `Retenção por cancelamento - ${hosp} - ${q?.numero || ''}`, valor: retido, forma: lancs[0]?.forma || 'PIX', reservaId: r.id } : null;
+            const reserva = { ...r, status: 'cancelada', arquivada: true,
+              cancelamento: { em: todayISO(), devolvido: devolver, retido, viaMP: viaMP && devolver > 0, regra: regra.noPrazo ? 'no prazo' : 'fora do prazo',
+                lancamentos: lancs.map(l => ({ data: l.data, descricao: l.descricao, valor: l.valor, forma: l.forma })) } };
+            await Nuvem.cancelarReservaNaNuvem({ reserva, apagar: lancs.map(l => l.id), novo,
+              pedido: p ? { codigo: p.codigo, campos: { status: 'cancelado', alertaResolvido: true } } : null });
+            closeModal();
+            toast(`Reserva de ${hosp} cancelada${viaMP && devolver > 0 ? ` e ${fmtMoney(devolver)} devolvidos pelo Mercado Pago` : ''}. Datas liberadas no site.`);
+          } catch (err) {
+            botao.disabled = false; botao.textContent = viaMP ? 'Cancelar e devolver' : 'Cancelar reserva';
+            form.showError(err && err.code ? Nuvem.mensagemErro(err) : (err && err.message) || 'Não foi possível cancelar.');
+          }
+        })();
+        return false; // a janela fecha sozinha quando terminar
+      },
+    });
   }
 
   function aprovarPedido(codigo) {
@@ -1444,10 +1544,7 @@
       if (ativa(r)) formReserva(d.id);
       else historicoHospede(r.hospedeId);
     },
-    'res-cancel': d => {
-      const r = getReserva(d.id);
-      confirmar(`Cancelar a reserva de <b>${esc(nomeHosp(r.hospedeId))}</b> (${fmtDate(r.entrada)} a ${fmtDate(r.saida)})?`, () => { r.status = 'cancelada'; persist('Reserva cancelada.'); }, { botao: 'Cancelar reserva' });
-    },
+    'res-cancel': d => cancelarReserva(d.id),
     'res-del': d => confirmar('Excluir este registro de reserva permanentemente? Os lançamentos financeiros já registrados serão mantidos.', () => {
       db.reservas = db.reservas.filter(r => r.id !== d.id); persist('Registro excluído.');
     }, { botao: 'Excluir' }),
