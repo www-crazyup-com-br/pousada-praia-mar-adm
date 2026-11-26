@@ -172,7 +172,14 @@ export function montarPreferencia(C, p, v, { retorno, notificacao, agora = new D
     expiration_date_from: agora.toISOString().replace("Z", "-00:00"),
     expiration_date_to: expira,
     date_of_expiration: expira, // validade do Pix
-    metadata: { reserva: p.codigo, modo: p.modo },
+    // o Mercado Pago devolve estes dados no pagamento: se o pedido sumir do banco
+    // (ex.: excluído no painel antes de o Pix cair), ele é refeito a partir daqui
+    metadata: {
+      reserva: p.codigo, modo: p.modo, quarto: p.quarto, quarto_nome: v.quarto.nome, inicio: p.inicio, fim: p.fim,
+      noites: v.noites, adultos: p.adultos, criancas: p.criancas, total: v.total, pago_agora: v.agora, restante: v.restante,
+      extras: v.extras.map((e) => `${e.nome}|${e.valor}`).join(";"),
+      nome: p.hospede.nome, email: p.hospede.email, telefone: p.hospede.telefone,
+    },
   };
   if (/^https:/.test(retorno)) pref.auto_return = "approved"; // volta sozinho ao site depois de aprovado
   return pref;
@@ -228,20 +235,56 @@ export function resumoPagamento(pg) {
   };
 }
 
-/* Novo status do pedido a partir do pagamento. Um pagamento recusado depois
-   de um aprovado (nova tentativa) não desfaz o aprovado. */
+/* Novo status do pedido a partir do pagamento.
+   - outro pagamento aprovado para a mesma reserva = duplicado (é devolvido)
+   - uma tentativa recusada depois de um aprovado não desfaz o aprovado
+   - devolução ou contestação de uma reserva já criada vira alerta no painel */
 export function proximoStatus(pedido, mp) {
   const atual = pedido.status;
-  const jaAprovado = pedido.mp && pedido.mp.status === "approved" && pedido.mp.pagamentoId !== mp.pagamentoId;
-  if (jaAprovado && mp.status !== "approved") return { status: atual, gravarMp: false };
+  const outroAprovado = pedido.mp && pedido.mp.status === "approved" && pedido.mp.pagamentoId !== mp.pagamentoId;
+  if (outroAprovado) return { status: atual, gravarMp: false, duplicado: mp.status === "approved" };
   if (mp.status === "approved") {
-    const divergente = mp.valor + 0.01 < Number(pedido.pagoAgora || 0);
-    if (divergente) return { status: atual, gravarMp: true, divergencia: true };
-    return { status: ["aguardando-pagamento", "expirado"].includes(atual) ? "pago" : atual, gravarMp: true };
+    if (mp.valor + 0.01 < Number(pedido.pagoAgora || 0)) {
+      return { status: atual, gravarMp: true, divergencia: true, alerta: "O valor pago no Mercado Pago é menor que o da reserva. Confira antes de confirmar." };
+    }
+    if (["aguardando-pagamento", "expirado"].includes(atual)) return { status: "pago", gravarMp: true };
+    if (["pago", "aprovado"].includes(atual)) return { status: atual, gravarMp: true };
+    return { status: atual, gravarMp: true, alerta: "Pagamento aprovado para um pedido recusado: devolva o valor no Mercado Pago ou refaça a reserva." };
   }
   if (["refunded", "charged_back", "cancelled"].includes(mp.status) && pedido.mp?.status === "approved") {
-    return { status: atual === "pago" ? "estornado" : atual, gravarMp: true };
+    if (atual === "pago") return { status: "estornado", gravarMp: true };
+    if (atual === "aprovado") {
+      return { status: atual, gravarMp: true, alerta: mp.status === "charged_back"
+        ? "O hóspede contestou o pagamento no cartão (chargeback). Confira a reserva."
+        : "O pagamento desta reserva foi devolvido. Se a reserva foi cancelada, cancele também no painel." };
+    }
   }
   return { status: atual, gravarMp: true };
+}
+
+/* Pedido do Mercado Pago ainda sem pagamento que segura as datas: dentro da
+   validade do checkout (60 min) ou com pagamento em análise/pendente. */
+const EM_ANALISE = ["pending", "in_process", "authorized"];
+export function seguraDatas(p, agora = Date.now()) {
+  if (p.status !== "aguardando-pagamento" || !String(p.pagamento || "").startsWith("mp-")) return false;
+  return Date.parse(p.expiraEm || 0) > agora || EM_ANALISE.includes(p.mp?.status);
+}
+export const emAnalise = (p) => EM_ANALISE.includes(p.mp?.status);
+
+/* Refaz o pedido a partir dos metadados do pagamento (pedido excluído do banco). */
+export function pedidoDoPagamento(pg, codigo) {
+  const m = pg.metadata || {};
+  if (!m.quarto || !m.inicio || !m.fim) return null;
+  const n = (x) => Number(x) || 0;
+  return {
+    codigo, status: "aguardando-pagamento", recriado: true,
+    quarto: String(m.quarto), quartoNome: String(m.quarto_nome || m.quarto), inicio: String(m.inicio), fim: String(m.fim),
+    noites: n(m.noites), adultos: n(m.adultos) || 1, criancas: n(m.criancas),
+    extras: String(m.extras || "").split(";").filter(Boolean).map((x) => { const [nome, valor] = x.split("|"); return { nome, valor: n(valor) }; }),
+    pagamento: m.modo === "integral" ? "mp-integral" : "mp-sinal",
+    total: n(m.total), pagoAgora: n(m.pago_agora), restante: n(m.restante), desconto: 0,
+    hospede: { nome: String(m.nome || ""), email: String(m.email || ""), telefone: String(m.telefone || ""), cpf: "", cidade: "", chegada: "", ocasiao: "", obs: "" },
+    criadaEm: new Date().toISOString(),
+  };
 }
 

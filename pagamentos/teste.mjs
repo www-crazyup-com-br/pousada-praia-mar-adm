@@ -88,5 +88,34 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
     assert.strictEqual(N.proximoStatus({ ...pago, status: "aprovado" }, pg("refunded", 1)).status, "aprovado");
     assert.strictEqual(pg("approved").forma, "Pix");
   });
+  await t("casos de erro: duplicado, devolução, contestação, pagamento após recusa", () => {
+    const pg = (status, id = 1, valor = 250) => N.resumoPagamento({ id, status, transaction_amount: valor, payment_method_id: "pix", payment_type_id: "bank_transfer", installments: 1 });
+    const pago = { status: "pago", pagoAgora: 250, mp: pg("approved", 1) };
+    const aprovado = { ...pago, status: "aprovado" };
+    assert.strictEqual(N.proximoStatus(pago, pg("approved", 2)).duplicado, true); // segundo pagamento da mesma reserva
+    assert.strictEqual(N.proximoStatus(pago, pg("approved", 1)).duplicado, undefined); // mesmo pagamento avisado duas vezes
+    assert.match(N.proximoStatus(aprovado, pg("refunded", 1)).alerta, /devolvido/);
+    assert.match(N.proximoStatus(aprovado, pg("charged_back", 1)).alerta, /contestou/);
+    assert.match(N.proximoStatus({ status: "recusado", pagoAgora: 250 }, pg("approved", 3)).alerta, /recusado/);
+    assert.match(N.proximoStatus({ status: "aguardando-pagamento", pagoAgora: 250 }, pg("approved", 4, 100)).alerta, /menor/);
+  });
+  await t("datas seguradas durante o pagamento", () => {
+    const agora = Date.parse("2026-11-26T12:00:00Z");
+    const base = { status: "aguardando-pagamento", pagamento: "mp-sinal" };
+    assert.strictEqual(N.seguraDatas({ ...base, expiraEm: "2026-11-26T12:30:00.000-00:00" }, agora), true); // checkout aberto
+    assert.strictEqual(N.seguraDatas({ ...base, expiraEm: "2026-11-26T11:00:00.000-00:00" }, agora), false); // checkout vencido
+    assert.strictEqual(N.seguraDatas({ ...base, expiraEm: "2026-11-26T11:00:00.000-00:00", mp: { status: "in_process" } }, agora), true); // cartão em análise
+    assert.strictEqual(N.seguraDatas({ ...base, pagamento: "pix-sinal", expiraEm: "2026-11-26T12:30:00.000-00:00" }, agora), false); // pedido antigo, fora do Mercado Pago
+    assert.strictEqual(N.seguraDatas({ ...base, status: "pago", expiraEm: "2026-11-26T12:30:00.000-00:00" }, agora), false);
+  });
+  await t("pedido refeito a partir do pagamento", () => {
+    const p = ped({ inicio: "2026-12-10", fim: "2026-12-12", extras: ["transfer"] });
+    const v = N.calcular(C, p);
+    const pref = N.montarPreferencia(C, p, v, { retorno: "https://site/", notificacao: "https://fn/webhook" });
+    const r = N.pedidoDoPagamento({ metadata: pref.metadata }, p.codigo);
+    assert.deepStrictEqual([r.quarto, r.inicio, r.fim, r.total, r.pagoAgora, r.adultos, r.hospede.email], ["maion", "2026-12-10", "2026-12-12", 1600, 800, 2, "maria@example.com"]);
+    assert.deepStrictEqual(r.extras, [{ nome: v.extras[0].nome, valor: 1100 }]);
+    assert.strictEqual(N.pedidoDoPagamento({ metadata: {} }, "PMABC234"), null);
+  });
   console.log(`\n${ok} grupos de testes passaram.`);
 })().catch((e) => { console.error("✗", e.message); process.exit(1); });

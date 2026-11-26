@@ -76,8 +76,21 @@ O servidor entra no Firebase com um usuário **robô** (Authentication, e-mail `
 As regras do banco (`firestore.rules`, função `ehRobo`) só deixam esse usuário mexer em `pedidos_site` e `publico/ocupacao`.
 Não apague esse usuário em Authentication.
 
-No painel, em **Reservas do site**, o filtro **Para aprovar** mostra os pedidos pagos: é só aprovar para virar reserva
-(o valor e a forma de pagamento já vêm preenchidos).
+**Reserva automática.** Quando o pagamento é aprovado, o painel (qualquer aparelho aberto) cria sozinho a reserva no quarto pago,
+usa o cadastro do hóspede se já existir (mesmo e-mail, CPF ou telefone) ou cria um novo, e lança o valor recebido no financeiro.
+Tudo isso é gravado num único passo na nuvem (transação): dois aparelhos abertos nunca criam a mesma reserva duas vezes.
+
+Proteções contra erro:
+- **Mesmo quarto e datas ao mesmo tempo:** enquanto um hóspede está no checkout (60 min) ou com o cartão em análise,
+  as datas ficam seguras no servidor e outro hóspede recebe "Outra pessoa está pagando este quarto nessas datas agora".
+- **Pagar duas vezes a mesma reserva:** ao abrir um novo checkout, o anterior é encerrado; se mesmo assim chegar um
+  segundo pagamento aprovado, ele é **devolvido automaticamente** e fica registrado no pedido.
+- **Aviso repetido do Mercado Pago:** é ignorado (nada muda nem duplica).
+- **Pedido excluído antes de o Pix cair:** o pedido é refeito a partir dos dados guardados no pagamento.
+- **Preço mudou enquanto o hóspede reservava:** o site mostra o valor novo e só segue depois de o hóspede confirmar.
+- **Datas já reservadas no painel, quarto lotado, valor pago menor, devolução ou contestação (chargeback):** o pedido
+  **não** vira reserva sozinho e aparece em **Reservas do site → Precisa de atenção**, com o motivo. Aprove manualmente
+  (escolhendo outro quarto, se for o caso) ou marque o alerta como resolvido.
 
 ### Configuração (uma vez), na pasta `pagamentos`
 1. Conta gratuita no Cloudflare e login neste computador: `npx wrangler login`.

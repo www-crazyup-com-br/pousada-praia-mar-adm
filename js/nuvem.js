@@ -272,12 +272,31 @@ const Nuvem = (() => {
     fs.doc('pedidos_site/' + codigo).update({ ...campos, tratadoEm: firebase.firestore.FieldValue.serverTimestamp() });
   const apagarPedido = codigo => fs.doc('pedidos_site/' + codigo).delete();
 
+  /* Aprova um pedido do site num único passo (transação): grava a reserva, o hóspede novo
+     (se houver), o lançamento no financeiro e marca o pedido como aprovado. Se o pedido já
+     foi aprovado em outro aparelho, ou mudou de situação, não grava nada e devolve false.
+     Assim nunca nascem duas reservas do mesmo pedido. */
+  function aprovarPedidoNaNuvem(codigo, { reserva, hospede, lancamento, permitidos, campos = {} }) {
+    const ref = fs.doc('pedidos_site/' + codigo);
+    return fs.runTransaction(async tx => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) throw new Error('Este pedido não existe mais.');
+      const p = snap.data();
+      if (!permitidos.includes(p.status) || p.reservaId) return false;
+      if (hospede) tx.set(fs.collection('hospedes').doc(hospede.id), limpar(hospede));
+      tx.set(fs.collection('reservas').doc(reserva.id), limpar(reserva));
+      if (lancamento) tx.set(fs.collection('lancamentos').doc(lancamento.id), limpar(lancamento));
+      tx.update(ref, { ...campos, status: 'aprovado', reservaId: reserva.id, tratadoEm: firebase.firestore.FieldValue.serverTimestamp() });
+      return true;
+    });
+  }
+
   // Datas ocupadas (só quarto + datas) que o calendário do site lê
   const publicarOcupacao = ocupado =>
     fs.doc('publico/ocupacao').set({ ocupado, atualizadoEm: firebase.firestore.FieldValue.serverTimestamp() });
 
   return {
-    ouvirPedidos, marcarPedido, apagarPedido, publicarOcupacao,
+    ouvirPedidos, marcarPedido, apagarPedido, publicarOcupacao, aprovarPedidoNaNuvem,
     configurado, iniciar, mensagemErro, validarUsuario, validarSenha, forcaSenha, mascararEmail, pareceEmail, normUsuario,
     usuarioAtual, ehDono, sistemaCriado, entrar, criarAdministrador, enviarRecuperacao, sair, dadosUsuario, alterarAcesso,
     marcarAtividade, sessaoExpirada, carregarDados, salvar, ouvir, aoMudarStatus, emulador,

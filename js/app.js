@@ -795,14 +795,44 @@
   // Pedidos que pedem ação no painel: pagos pelo Mercado Pago (aprovar) e os antigos, de Pix/cartão
   // direto, aguardando conferência. Pedido do Mercado Pago ainda sem pagamento não pede ação.
   const ehMP = p => String(p.pagamento || '').startsWith('mp-');
-  const pedidosPendentes = () => pedidos.filter(p => p.status === 'pago' || (p.status === 'aguardando-pagamento' && !ehMP(p)));
   const pagoMP = p => p.mp && p.mp.status === 'approved';
+  const alertaAberto = p => p.alerta && !p.alertaResolvido;
+  // Motivo que impede o pedido pago de virar reserva sozinho (null = pode aprovar)
+  function bloqueioAuto(p) {
+    const qid = QUARTO_DO_SITE[p.quarto], q = getQuarto(qid);
+    if (!q) return 'O quarto do site não existe no painel.';
+    if (p.adultos + p.criancas > q.capacidade) return `O quarto ${q.numero} comporta no máximo ${q.capacidade} pessoas.`;
+    const c = conflitos(qid, p.inicio, p.fim);
+    if (c.length) return `Datas já reservadas no painel para ${nomeHosp(c[0].hospedeId)} (${fmtDate(c[0].entrada)} a ${fmtDate(c[0].saida)}).`;
+    if (p.conflito) return 'Pago com as datas já ocupadas.';
+    if (p.divergencia) return 'Valor pago menor que o da reserva.';
+    if (alertaAberto(p)) return p.alerta;
+    if (!pagoMP(p)) return 'Pagamento não confirmado pelo Mercado Pago.';
+    return null;
+  }
+  const aprovavelAuto = p => p.status === 'pago' && !p.reservaId && !reservaDoPedido(p) && !bloqueioAuto(p);
+  // Pedidos que pedem ação: pagos que não puderam virar reserva sozinhos, os antigos de Pix/cartão
+  // direto aguardando conferência e os alertas (devolução, contestação, pagamento duplicado...)
+  const pedidosPendentes = () => pedidos.filter(p =>
+    (p.status === 'pago' && !reservaDoPedido(p) && !aprovavelAuto(p)) ||
+    (p.status === 'aguardando-pagamento' && !ehMP(p)) ||
+    (p.status === 'aguardando-pagamento' && p.divergencia) ||
+    alertaAberto(p));
+  // Pedidos que ocupam datas no calendário do site enquanto não viram reserva
+  const pedidosQueOcupam = () => pedidos.filter(p => !reservaDoPedido(p) &&
+    (p.status === 'pago' || (p.status === 'aguardando-pagamento' && !ehMP(p))));
   const formaMP = p => ({ pix: 'PIX', bank_transfer: 'PIX', credit_card: 'Cartão de crédito', debit_card: 'Cartão de débito', prepaid_card: 'Cartão de débito' }[p.mp?.tipo] || 'Transferência');
-  const avisosPedido = p => [
-    p.conflito && `<small style="color:var(--red)">${icon('alert')} Pago com as datas já ocupadas</small>`,
-    p.divergencia && `<small style="color:var(--red)">${icon('alert')} Valor pago menor que o da reserva</small>`,
-    p.mpTeste && '<small class="muted">pagamento de teste</small>',
-  ].filter(Boolean).join('');
+  const avisosPedido = p => {
+    const motivo = p.status === 'pago' && !reservaDoPedido(p) ? bloqueioAuto(p) : null;
+    return [
+      motivo && `<small style="color:var(--red)">${icon('alert')} ${esc(motivo)}</small>`,
+      !motivo && alertaAberto(p) && `<small style="color:var(--red)">${icon('alert')} ${esc(p.alerta)}</small>`,
+      (p.duplicados || []).length && `<small class="muted">${p.duplicados.length} pagamento(s) duplicado(s) ${p.duplicados.every(d => d.devolvido) ? 'devolvido(s) automaticamente' : 'para devolver'}</small>`,
+      p.aprovadoAuto && '<small class="muted">confirmado automaticamente</small>',
+      p.recriado && '<small class="muted">refeito a partir do pagamento</small>',
+      p.mpTeste && '<small class="muted">pagamento de teste</small>',
+    ].filter(Boolean).join('');
+  };
   const getPedido = codigo => pedidos.find(p => p.codigo === codigo);
   const dataHora = ts => { const d = ts?.toDate?.(); return d ? d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '—'; };
   const soDigitos = s => String(s || '').replace(/\D/g, '');
@@ -819,7 +849,7 @@
     const t = todayISO();
     const ocupado = [
       ...db.reservas.filter(r => ativa(r) && r.saida > t).map(r => ({ quarto: SITE_DO_QUARTO[r.quartoId], inicio: r.entrada, fim: r.saida })),
-      ...pedidosPendentes().filter(p => p.fim > t && !reservaDoPedido(p)).map(p => ({ quarto: p.quarto, inicio: p.inicio, fim: p.fim })),
+      ...pedidosQueOcupam().filter(p => p.fim > t).map(p => ({ quarto: p.quarto, inicio: p.inicio, fim: p.fim })),
     ].filter(o => o.quarto).sort((a, b) => (a.quarto + a.inicio).localeCompare(b.quarto + b.inicio));
     const json = JSON.stringify(ocupado);
     if (json === ocupacaoPublicada) return;
@@ -841,14 +871,14 @@
     const pend = new Set(pedidosPendentes().map(p => p.codigo));
     const lista = pedidos.filter(p => !ui.pedStatus || (ui.pedStatus === 'acao' ? pend.has(p.codigo) : p.status === ui.pedStatus))
       .sort((a, b) => (b.recebidoEm?.toMillis?.() || 0) - (a.recebidoEm?.toMillis?.() || 0));
-    if (!lista.length) return vazio('globe', ui.pedStatus === 'acao' ? 'Nenhum pedido para aprovar. Quando alguém pagar uma reserva pelo site, ela aparece aqui na hora.' : 'Nenhum pedido encontrado.');
+    if (!lista.length) return vazio('globe', ui.pedStatus === 'acao' ? 'Nada precisa da sua atenção. As reservas pagas pelo site viram reserva sozinhas.' : 'Nenhum pedido encontrado.');
     return `<table><thead><tr><th>Recebido</th><th>Hóspede</th><th>Quarto</th><th>Estadia</th><th>Valores</th><th>Status</th><th class="t-right">Ações</th></tr></thead><tbody>
       ${lista.map(p => {
         const h = p.hospede || {}, q = getQuarto(QUARTO_DO_SITE[p.quarto]), wa = linkWhats(h.telefone);
         const b = (act, ic, title, cls = '') => `<button class="icon-btn ${cls}" data-action="${act}" data-id="${esc(p.codigo)}" title="${title}">${icon(ic)}</button>`;
-        const acoes = ['aguardando-pagamento', 'pago'].includes(p.status)
+        const acoes = ['aguardando-pagamento', 'pago'].includes(p.status) && !reservaDoPedido(p)
           ? b('ped-aprovar', 'check', 'Ver e aprovar', 'ok') + b('ped-recusar', 'ban', 'Recusar pedido', 'del')
-          : b('ped-ver', 'search', 'Ver pedido') + b('ped-del', 'trash', 'Excluir pedido', 'del');
+          : b('ped-ver', 'search', 'Ver pedido') + (alertaAberto(p) ? b('ped-resolver', 'check', 'Marcar alerta como resolvido', 'ok') : '') + b('ped-del', 'trash', 'Excluir pedido', 'del');
         return `<tr>
           <td>${dataHora(p.recebidoEm)}<small>${esc(p.codigo)}</small></td>
           <td><b>${esc(h.nome)}</b><small>${wa ? `<a class="link" href="${wa}" target="_blank" rel="noopener">${esc(h.telefone)}</a>` : esc(h.telefone)}</small></td>
@@ -864,12 +894,12 @@
   function pgPedidos() {
     return `
     <div class="page-head">
-      <div><h1>Reservas do site</h1><p>Pedidos feitos no site. Os pagos pelo Mercado Pago chegam confirmados: aprove para virar reserva.</p></div>
+      <div><h1>Reservas do site</h1><p>Pedidos feitos no site. Os pagos pelo Mercado Pago viram reserva sozinhos; aqui ficam só os que precisam da sua atenção.</p></div>
     </div>
     <section class="card">
       <div class="toolbar">
         <select class="input" data-filter="pedStatus">
-          ${[['acao', `Para aprovar (${pedidosPendentes().length})`], ['aguardando-pagamento', 'Aguardando pagamento'], ['aprovado', 'Aprovados'], ['recusado', 'Recusados'], ['expirado', 'Expirados'], ['estornado', 'Estornados'], ['', 'Todos']]
+          ${[['acao', `Precisa de atenção (${pedidosPendentes().length})`], ['aguardando-pagamento', 'Aguardando pagamento'], ['aprovado', 'Aprovados'], ['recusado', 'Recusados'], ['expirado', 'Expirados'], ['estornado', 'Estornados'], ['', 'Todos']]
             .map(([v, l]) => `<option value="${v}" ${ui.pedStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
       </div>
@@ -892,6 +922,10 @@
       !p.mp && ehMP(p) && ['Mercado Pago', p.status === 'expirado' ? 'O hóspede não concluiu o pagamento.' : 'O hóspede ainda não concluiu o pagamento.'],
       p.conflito && ['Atenção', 'Pago, mas as datas já estavam ocupadas: realoque o hóspede ou devolva o valor pelo Mercado Pago.'],
       p.divergencia && ['Atenção', 'O valor pago no Mercado Pago é menor que o valor da reserva.'],
+      alertaAberto(p) && ['Alerta', `<b style="color:var(--red)">${esc(p.alerta)}</b>`],
+      (p.duplicados || []).length && ['Pagamentos duplicados', p.duplicados.map(d => `${esc(d.forma)} ${fmtMoney(d.valor)} (transação ${esc(d.pagamentoId)}): ${d.devolvido ? 'devolvido automaticamente' : '<b style="color:var(--red)">devolver no Mercado Pago</b>'}`).join('<br>')],
+      p.aprovadoAuto && ['Reserva', 'Criada automaticamente quando o pagamento foi confirmado.'],
+      p.recriado && ['Observação', 'Pedido refeito a partir dos dados do pagamento (tinha sido excluído antes de o pagamento chegar).'],
       (p.extras || []).length && ['Extras', p.extras.map(e => `${esc(e.nome)} (${fmtMoney(e.valor)})`).join(', ')],
       h.chegada && ['Chegada', esc(h.chegada)], h.ocasiao && h.ocasiao !== 'Nenhuma' && ['Ocasião', esc(h.ocasiao)],
       h.obs && ['Observações', esc(h.obs)],
@@ -911,6 +945,77 @@
     });
   }
 
+  // Diária da hospedagem = total do site sem os extras e sem desconto, dividido pelas noites
+  const diariaDoPedido = p => Math.round(((num(p.total) + num(p.desconto) - extrasPedido(p)) / Math.max(1, p.noites)) * 100) / 100;
+  // Cadastro que corresponde ao hóspede do pedido: mesmo e-mail, senão CPF, senão telefone
+  function hospedeDoPedido(h, extras = []) {
+    const lista = [...db.hospedes, ...extras];
+    const email = String(h.email || '').trim().toLowerCase(), cpf = soDigitos(h.cpf), tel = soDigitos(h.telefone).slice(-8);
+    return (email && lista.find(x => String(x.email || '').trim().toLowerCase() === email))
+      || (cpf.length === 11 && lista.find(x => soDigitos(x.cpf) === cpf))
+      || (tel.length === 8 && lista.find(x => soDigitos(x.telefone).slice(-8) === tel)) || null;
+  }
+  // Reserva (e, se preciso, hóspede novo e lançamento no financeiro) de um pedido do site
+  function montarReservaDoPedido(p, { quartoId, hospedeId, diaria, recebido, forma }) {
+    const h = p.hospede || {}, q = getQuarto(quartoId);
+    let hospede = null;
+    if (!hospedeId || hospedeId === '__novo') {
+      hospede = { id: uid(), nome: h.nome, cpf: h.cpf || '', telefone: h.telefone || '', email: h.email || '', cidade: h.cidade || '', obs: '', criadoEm: todayISO() };
+      hospedeId = hospede.id;
+    }
+    const obs = [`Reserva do site ${p.codigo}`, h.chegada && `Chegada: ${h.chegada}`, h.ocasiao && h.ocasiao !== 'Nenhuma' && `Ocasião: ${h.ocasiao}`,
+      (p.extras || []).length && `Extras: ${p.extras.map(e => e.nome).join(', ')}`, h.obs && `Obs.: ${h.obs}`].filter(Boolean).join(' · ');
+    const reserva = {
+      id: uid(), status: 'reservada', criadoEm: todayISO(), hospedeId, quartoId, entrada: p.inicio, saida: p.fim,
+      hora: db.config.horaCheckin, adultos: p.adultos, criancas: p.criancas, pessoas: p.adultos + p.criancas, diaria: num(diaria), obs,
+      extras: extrasPedido(p), desconto: num(p.desconto), pedidoSite: p.codigo,
+    };
+    const lancamento = num(recebido) > 0 ? {
+      id: uid(), data: todayISO(), tipo: 'receita', categoria: 'Hospedagem',
+      descricao: `${num(p.restante) > 0 ? 'Sinal' : 'Pagamento'} reserva site ${p.codigo} - ${h.nome} - Quarto ${q.numero}`,
+      valor: Math.round(num(recebido) * 100) / 100, forma, reservaId: reserva.id,
+    } : null;
+    return { reserva, hospede, lancamento };
+  }
+
+  /* Aprovação automática: cada pedido pago pelo Mercado Pago, sem conflito, vira reserva
+     sozinho assim que o painel recebe o pagamento (em qualquer aparelho aberto). O passo é
+     único na nuvem, então dois aparelhos abertos nunca criam a mesma reserva duas vezes.
+     Pedido com problema (datas tomadas, valor diferente, alerta) fica em "Precisa de atenção". */
+  let aprovandoAuto = false, repetirAuto = false;
+  const falhouAuto = new Set();
+  // hóspedes criados aqui que ainda podem não ter chegado em db.hospedes (evita cadastro duplicado)
+  const novosHospedes = [];
+  async function aprovarAutomaticos() {
+    if (!db || !pedidosProntos || pedidosErro) return;
+    if (aprovandoAuto) { repetirAuto = true; return; } // chegou outro pedido durante o lote: roda de novo no fim
+    const lista = pedidos.filter(p => aprovavelAuto(p) && !falhouAuto.has(p.codigo));
+    if (!lista.length) return;
+    aprovandoAuto = true;
+    try {
+      for (const p of lista) {
+        if (!aprovavelAuto(p)) continue; // pode ter mudado durante o lote
+        const quartoId = QUARTO_DO_SITE[p.quarto], q = getQuarto(quartoId);
+        const existente = hospedeDoPedido(p.hospede || {}, novosHospedes);
+        const docs = montarReservaDoPedido(p, { quartoId, hospedeId: existente?.id, diaria: diariaDoPedido(p), recebido: p.mp.valor, forma: formaMP(p) });
+        try {
+          const ok = await Nuvem.aprovarPedidoNaNuvem(p.codigo, { ...docs, permitidos: ['pago'], campos: { aprovadoAuto: true } });
+          if (ok) {
+            if (docs.hospede) novosHospedes.push(docs.hospede);
+            toast(`Reserva do site confirmada automaticamente: ${p.hospede?.nome || p.codigo} · Quarto ${q.numero}`);
+          }
+        } catch (err) {
+          falhouAuto.add(p.codigo); // não insiste em loop; volta a tentar ao recarregar o painel
+          console.warn('Aprovação automática falhou', p.codigo, err);
+          toast(`Não foi possível confirmar sozinho o pedido ${p.codigo}: ${Nuvem.mensagemErro(err)}. Ele está em "Precisa de atenção".`, 'warn');
+        }
+      }
+    } finally {
+      aprovandoAuto = false;
+      if (repetirAuto) { repetirAuto = false; setTimeout(aprovarAutomaticos, 0); }
+    }
+  }
+
   function aprovarPedido(codigo) {
     const p = getPedido(codigo);
     if (!p) return;
@@ -919,8 +1024,7 @@
     const parecidos = hospedesParecidos(h);
     const quartoId = getQuarto(QUARTO_DO_SITE[p.quarto]) ? QUARTO_DO_SITE[p.quarto] : db.quartos[0].id;
     // valor da hospedagem = total pago pelo site sem os extras e sem o desconto do Pix
-    const hospedagem = num(p.total) + num(p.desconto) - extrasPedido(p);
-    const diaria = Math.round((hospedagem / Math.max(1, p.noites)) * 100) / 100;
+    const diaria = diariaDoPedido(p);
 
     openModal({
       title: `Aprovar pedido ${esc(p.codigo)}`,
@@ -968,26 +1072,11 @@
         const c = conflitos(d.quartoId, p.inicio, p.fim);
         if (c.length) return form.showError(`Conflito: o quarto ${q.numero} já está reservado para ${nomeHosp(c[0].hospedeId)} de ${fmtDate(c[0].entrada)} a ${fmtDate(c[0].saida)}.`), false;
 
-        let hospedeId = d.hospedeId;
-        if (hospedeId === '__novo') {
-          const novo = { id: uid(), nome: h.nome, cpf: h.cpf || '', telefone: h.telefone || '', email: h.email || '', cidade: h.cidade || '', obs: '', criadoEm: todayISO() };
-          db.hospedes.push(novo);
-          hospedeId = novo.id;
-        }
-        const obs = [`Reserva do site ${p.codigo}`, h.chegada && `Chegada: ${h.chegada}`, h.ocasiao && h.ocasiao !== 'Nenhuma' && `Ocasião: ${h.ocasiao}`,
-          (p.extras || []).length && `Extras: ${p.extras.map(e => e.nome).join(', ')}`, h.obs && `Obs.: ${h.obs}`].filter(Boolean).join(' · ');
-        const r = {
-          id: uid(), status: 'reservada', criadoEm: todayISO(), hospedeId, quartoId: d.quartoId, entrada: p.inicio, saida: p.fim,
-          hora: db.config.horaCheckin, adultos: p.adultos, criancas: p.criancas, pessoas: p.adultos + p.criancas, diaria: num(d.diaria), obs,
-          extras: extrasPedido(p), desconto: num(p.desconto), pedidoSite: p.codigo,
-        };
-        db.reservas.push(r);
-        if (num(d.recebido) > 0) {
-          db.lancamentos.push({ id: uid(), data: todayISO(), tipo: 'receita', categoria: 'Hospedagem', descricao: `${num(p.restante) > 0 ? 'Sinal' : 'Pagamento'} reserva site ${p.codigo} - ${h.nome} - Quarto ${q.numero}`, valor: Math.round(num(d.recebido) * 100) / 100, forma: d.forma, reservaId: r.id });
-        }
-        persist(`Pedido ${p.codigo} aprovado: reserva criada no quarto ${q.numero}.`);
-        Nuvem.marcarPedido(p.codigo, { status: 'aprovado', reservaId: r.id })
-          .catch(err => toast('A reserva foi criada, mas o pedido não foi marcado como aprovado: ' + Nuvem.mensagemErro(err), 'warn'));
+        const docs = montarReservaDoPedido(p, { quartoId: d.quartoId, hospedeId: d.hospedeId, diaria: d.diaria, recebido: d.recebido, forma: d.forma });
+        Nuvem.aprovarPedidoNaNuvem(p.codigo, { ...docs, permitidos: ['pago', 'aguardando-pagamento'], campos: alertaAberto(p) ? { alertaResolvido: true } : {} })
+          .then(ok => ok ? toast(`Pedido ${p.codigo} aprovado: reserva criada no quarto ${q.numero}.`)
+            : toast(`O pedido ${p.codigo} já tinha sido aprovado (em outro aparelho ou automaticamente).`, 'warn'))
+          .catch(err => toast('Não foi possível aprovar: ' + Nuvem.mensagemErro(err), 'error'));
       },
     });
   }
@@ -1367,6 +1456,14 @@
           .catch(err => toast('Não foi possível recusar: ' + Nuvem.mensagemErro(err), 'error'));
       }, { botao: 'Recusar pedido' });
     },
+    'ped-resolver': d => {
+      const p = getPedido(d.id);
+      confirmar(`Marcar como resolvido o alerta do pedido <b>${esc(d.id)}</b>?<br><small>${esc(p?.alerta || '')}</small>`, () => {
+        Nuvem.marcarPedido(d.id, { alertaResolvido: true })
+          .then(() => toast('Alerta marcado como resolvido.'))
+          .catch(err => toast('Não foi possível marcar: ' + Nuvem.mensagemErro(err), 'error'));
+      }, { botao: 'Marcar como resolvido' });
+    },
     'ped-del': d => confirmar(`Excluir o pedido <b>${esc(d.id)}</b> permanentemente? A reserva criada a partir dele (se houver) continua no sistema.`, () => {
       Nuvem.apagarPedido(d.id)
         .then(() => toast('Pedido excluído.'))
@@ -1731,16 +1828,18 @@
       Nuvem.ouvir((colecao, valor) => {
         if (colecao === 'config') db.config = valor; else db[colecao] = valor;
         if (modalRoot.innerHTML) renderPendente = true; else render();
+        if (colecao === 'reservas' || colecao === 'hospedes') aprovarAutomaticos();
       });
       // Pedidos do site em tempo real; avisa quando chega um novo
       let vistos = null;
       Nuvem.ouvirPedidos(lista => {
         pedidos = lista; pedidosErro = null; pedidosProntos = true;
-        const chave = p => p.codigo + '|' + p.status;
+        const chave = p => p.codigo + '|' + p.status + '|' + (alertaAberto(p) ? p.alerta : '');
         const novos = pedidosPendentes().filter(p => vistos && !vistos.has(chave(p)));
         vistos = new Set(lista.map(chave));
-        novos.forEach(p => toast(p.status === 'pago' ? `Reserva paga pelo site: ${p.hospede?.nome || p.codigo}` : `Nova reserva pelo site: ${p.hospede?.nome || p.codigo}`));
+        novos.forEach(p => toast(alertaAberto(p) ? `Atenção no pedido ${p.codigo}: ${p.alerta}` : p.status === 'pago' ? `Pagamento do site com pendência: ${p.hospede?.nome || p.codigo}` : `Nova reserva pelo site: ${p.hospede?.nome || p.codigo}`, alertaAberto(p) ? 'warn' : 'ok'));
         if (modalRoot.innerHTML) renderPendente = true; else render();
+        aprovarAutomaticos();
       }, err => { pedidosErro = err; pedidosProntos = true; render(); });
     } catch (err) {
       document.body.classList.add('carregando');

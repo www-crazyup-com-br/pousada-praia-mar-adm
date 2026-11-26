@@ -43,15 +43,47 @@ async function configSite(env) {
   return cache.C;
 }
 
-/* datas ocupadas: as publicadas pelo painel + pedidos já pagos (menos "exceto") */
+/* Datas ocupadas (menos as do pedido "exceto"):
+   ocupadas  = publicadas pelo painel + pedidos já pagos
+   andamento = pedidos do Mercado Pago com checkout aberto ou pagamento em análise:
+               seguram as datas para ninguém pagar o mesmo quarto ao mesmo tempo */
 async function datasOcupadas(db, exceto) {
-  const [oc, pagos] = await Promise.all([db.ler("publico/ocupacao"), db.onde("pedidos_site", "status", "pago")]);
+  const [oc, pagos, aguardando] = await Promise.all([
+    db.ler("publico/ocupacao"), db.onde("pedidos_site", "status", "pago"), db.onde("pedidos_site", "status", "aguardando-pagamento"),
+  ]);
   const publicadas = (oc?.dados.ocupado || []).filter((o) => o && o.quarto);
   const chave = (o) => `${o.quarto}|${o.inicio}|${o.fim}`;
   const ja = new Set(publicadas.map(chave));
-  const extras = pagos.map((d) => d.dados).filter((p) => p.codigo !== exceto)
-    .map((p) => ({ quarto: p.quarto, inicio: p.inicio, fim: p.fim })).filter((o) => !ja.has(chave(o)));
-  return { oc, publicadas, ocupadas: [...publicadas, ...extras] };
+  const datas = (p) => ({ quarto: p.quarto, inicio: p.inicio, fim: p.fim });
+  const pagas = pagos.map((d) => d.dados).filter((p) => p.codigo !== exceto).map(datas).filter((o) => !ja.has(chave(o)));
+  const agora = Date.now();
+  const andamento = aguardando.map((d) => d.dados).filter((p) => p.codigo !== exceto && N.seguraDatas(p, agora)).map(datas);
+  return { oc, publicadas, ocupadas: [...publicadas, ...pagas], andamento };
+}
+
+/* Encerra um checkout antigo do Mercado Pago (o hóspede abriu outro para a mesma reserva). */
+async function encerrarCheckout(env, prefId) {
+  if (!prefId) return;
+  try {
+    await fetch(`${apiMP(env)}/checkout/preferences/${encodeURIComponent(prefId)}`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${env.MP_ACCESS_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ expires: true, expiration_date_to: new Date().toISOString().replace("Z", "-00:00") }),
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (e) { log("Não consegui encerrar o checkout antigo", { prefId, erro: String(e) }); }
+}
+
+/* Devolve um pagamento (usado só para pagamento duplicado da mesma reserva). */
+async function devolver(env, pagamentoId) {
+  try {
+    const r = await fetch(`${apiMP(env)}/v1/payments/${encodeURIComponent(pagamentoId)}/refunds`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.MP_ACCESS_TOKEN}`, "Content-Type": "application/json", "X-Idempotency-Key": `devolucao-${pagamentoId}` },
+      body: "{}", signal: AbortSignal.timeout(15000),
+    });
+    return r.ok;
+  } catch { return false; }
 }
 
 /* ======================= POST /criar ======================= */
@@ -66,14 +98,18 @@ async function criar(req, env) {
     const v = N.calcular(C, p);
     const db = new Firestore(env);
 
-    const { ocupadas } = await datasOcupadas(db, p.codigo);
+    const { ocupadas, andamento } = await datasOcupadas(db, p.codigo);
     if (!N.quartoLivre(C, p, ocupadas)) throw N.erro("Esse quarto acabou de ser reservado nessas datas. Volte e escolha outro.", 409);
+    if (!N.quartoLivre(C, p, [...ocupadas, ...andamento])) {
+      throw N.erro("Outra pessoa está pagando este quarto nessas datas agora. Tente de novo daqui a pouco ou escolha outro quarto.", 409);
+    }
 
     const atual = await db.ler(`pedidos_site/${p.codigo}`);
     if (atual) {
       const a = atual.dados;
       if (!["aguardando-pagamento", "expirado"].includes(a.status)) return json({ erro: "Essa reserva já foi paga.", status: a.status }, 409, h);
       if ((a.hospede?.email || "").toLowerCase() !== p.hospede.email.toLowerCase()) throw N.erro("Código de reserva já usado. Recarregue a página.", 409);
+      if (N.emAnalise(a)) return json({ erro: "O pagamento desta reserva está em análise no Mercado Pago. Aguarde a confirmação antes de pagar de novo.", status: a.status }, 409, h);
     }
 
     const pedidoRetorno = String(corpo.retorno || "");
@@ -104,6 +140,7 @@ async function criar(req, env) {
       mpPreferencia: j.id, mpTeste: String(env.MP_ACCESS_TOKEN).startsWith("TEST-"),
       expiraEm: pref.expiration_date_to,
     };
+    if (atual?.dados.mpPreferencia) await encerrarCheckout(env, atual.dados.mpPreferencia); // evita pagar duas vezes a mesma reserva
     await db.gravar([{
       caminho: `pedidos_site/${p.codigo}`, dados: pedido,
       campos: Object.keys(pedido), // mantém mp, recebidoEm etc. de uma tentativa anterior
@@ -126,13 +163,13 @@ async function webhook(req, env) {
   const id = N.idDoAviso(query, corpo || {});
   if (!id) return texto("ignorado");
 
-  // Aviso assinado com a "assinatura secreta": confere. O pagamento é sempre
-  // consultado na API do Mercado Pago, então um aviso falso não muda nada.
+  // A assinatura é conferida e registrada, mas o aviso NÃO é descartado: o pagamento
+  // é sempre consultado na API do Mercado Pago com o nosso token, então um aviso
+  // falso não muda nada, e um aviso verdadeiro nunca se perde por detalhe de assinatura.
   const assinatura = req.headers.get("x-signature");
   if (env.MP_WEBHOOK_SECRET && assinatura &&
       !(await N.assinaturaValida({ assinatura, requestId: req.headers.get("x-request-id"), dataId: query["data.id"] || id, segredo: env.MP_WEBHOOK_SECRET }))) {
-    log("Aviso com assinatura inválida", { id });
-    return texto("assinatura inválida", 401);
+    log("Aviso com assinatura que não confere (o pagamento será conferido na API)", { id });
   }
 
   try {
@@ -149,15 +186,31 @@ async function webhook(req, env) {
     // grava com conferência de versão; se outro aviso mexeu no pedido ao mesmo tempo, tenta de novo
     for (let tentativa = 1; ; tentativa++) {
       try {
-        const doc = await db.ler(`pedidos_site/${codigo}`);
-        if (!doc) { log("Pagamento de reserva que não existe", { codigo, id }); break; }
+        let doc = await db.ler(`pedidos_site/${codigo}`);
+        const recriar = !doc;
+        if (recriar) {
+          // pedido excluído antes de o pagamento chegar: refaz com os dados guardados no pagamento
+          const refeito = N.pedidoDoPagamento(pg, codigo);
+          if (!refeito) { log("Pagamento de reserva que não existe e sem dados para refazer", { codigo, id }); break; }
+          doc = { dados: refeito, updateTime: null };
+        }
         const pedido = doc.dados;
         const prox = N.proximoStatus(pedido, mp);
         const virouPago = prox.status === "pago" && pedido.status !== "pago";
-        const upd = {}, agora = [];
+        const upd = recriar ? { ...pedido } : {}, agora = recriar ? ["recebidoEm"] : [];
         if (prox.gravarMp) { upd.mp = mp; agora.push("mp.atualizadoEm"); }
         if (prox.divergencia) upd.divergencia = true;
+        if (prox.alerta) { upd.alerta = prox.alerta; upd.alertaResolvido = false; }
         if (prox.status !== pedido.status) upd.status = prox.status;
+        if (prox.duplicado) {
+          // segundo pagamento aprovado para a mesma reserva: devolve sozinho e registra
+          const lista = pedido.duplicados || [];
+          if (!lista.some((x) => x.pagamentoId === mp.pagamentoId)) {
+            const devolvido = await devolver(env, mp.pagamentoId);
+            upd.duplicados = [...lista, { pagamentoId: mp.pagamentoId, valor: mp.valor, forma: mp.forma, devolvido }];
+            if (!devolvido) { upd.alerta = `Pagamento duplicado (${mp.forma}, transação ${mp.pagamentoId}): devolva o valor no Mercado Pago.`; upd.alertaResolvido = false; }
+          }
+        }
         const escritas = [];
         if (virouPago) {
           agora.push("pagoEm");
@@ -170,9 +223,12 @@ async function webhook(req, env) {
             condicao: oc.oc ? { updateTime: oc.oc.updateTime } : { exists: false },
           });
         }
-        if (Object.keys(upd).length) escritas.unshift({ caminho: `pedidos_site/${codigo}`, dados: upd, campos: Object.keys(upd), agora, condicao: { updateTime: doc.updateTime } });
+        if (Object.keys(upd).length) {
+          escritas.unshift({ caminho: `pedidos_site/${codigo}`, dados: upd, campos: Object.keys(upd), agora,
+            condicao: doc.updateTime ? { updateTime: doc.updateTime } : { exists: false } });
+        }
         if (escritas.length) await db.gravar(escritas);
-        log("Pagamento processado", { codigo, id, status: mp.status, pedido: upd.status || pedido.status });
+        log("Pagamento processado", { codigo, id, status: mp.status, pedido: upd.status || pedido.status, recriado: recriar, duplicado: !!prox.duplicado });
         break;
       } catch (e) {
         if (e.conflito && tentativa < 4) continue;
@@ -191,7 +247,7 @@ async function expirar(env) {
   const db = new Firestore(env);
   const limite = Date.now() - 24 * 3600000;
   const velhos = (await db.onde("pedidos_site", "status", "aguardando-pagamento"))
-    .filter((d) => String(d.dados.pagamento || "").startsWith("mp-") && d.dados.recebidoEm?.ms < limite);
+    .filter((d) => String(d.dados.pagamento || "").startsWith("mp-") && d.dados.recebidoEm?.ms < limite && !N.emAnalise(d.dados));
   for (let i = 0; i < velhos.length; i += 400) {
     await db.gravar(velhos.slice(i, i + 400).map((d) => ({
       caminho: d.nome.split("/documents/")[1], dados: { status: "expirado" }, campos: ["status"], condicao: { updateTime: d.updateTime },
