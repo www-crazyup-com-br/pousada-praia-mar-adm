@@ -178,18 +178,23 @@
       r.entrada < saida && entrada < r.saida);
   }
 
-  // Capacidade e diária por pessoa de cada quarto seguem o site (js/config.js). Devolve true se mudou algo.
+  // Nome, capacidade e diária por pessoa de cada quarto seguem o site (js/config.js). Devolve true se mudou algo.
   function sincronizarQuartosComSite() {
     let mudou = false;
     db.quartos.forEach(q => {
       const s = Tarifas.quartoSite(q.id);
       if (!s) return;
+      if (s.nome && q.numero !== s.nome) { q.numero = s.nome; mudou = true; }
       if (q.capacidade !== s.capacidade) { q.capacidade = s.capacidade; mudou = true; }
       const pp = Tarifas.precoAtual(q);
       if (num(q.diaria) !== pp) { q.diaria = pp; mudou = true; }
     });
     return mudou;
   }
+
+  // Quartos em ordem de número (Quarto 01 · Maion, Suíte 02 · Angorró...): mapa, listas e relatórios
+  const numeroDoQuarto = q => { const m = String(q.numero || '').match(/\d+/); return m ? +m[0] : 999; };
+  function ordenarQuartos() { if (db?.quartos) db.quartos.sort((a, b) => numeroDoQuarto(a) - numeroDoQuarto(b) || a.id.localeCompare(b.id)); }
 
   function hospedagemAtual(quartoId) { return db.reservas.find(r => r.quartoId === quartoId && r.status === 'checkin'); }
   function proximaReserva(quartoId) {
@@ -272,7 +277,7 @@
     const jaPago = db.lancamentos.filter(l => l.reservaId === r.id && l.tipo === 'receita').reduce((s, l) => s + num(l.valor), 0);
 
     openModal({
-      title: `Check-out · Quarto ${q.numero}`,
+      title: `Check-out · ${q.numero}`,
       submitText: 'Confirmar check-out',
       submitClass: 'primary',
       body: `
@@ -309,10 +314,10 @@
         r.saida = diffDays(r.entrada, t) >= 1 ? t : addDays(r.entrada, 1);
         r.valorFinal = Math.max(0, bruto);
         if (receber > 0) {
-          db.lancamentos.push({ id: uid(), data: t, tipo: 'receita', categoria: 'Hospedagem', descricao: `Hospedagem ${nomeHosp(r.hospedeId)} - Quarto ${q.numero}`, valor: Math.round(receber * 100) / 100, forma: d.forma, reservaId: r.id });
+          db.lancamentos.push({ id: uid(), data: t, tipo: 'receita', categoria: 'Hospedagem', descricao: `Hospedagem ${nomeHosp(r.hospedeId)} - ${q.numero}`, valor: Math.round(receber * 100) / 100, forma: d.forma, reservaId: r.id });
         }
         q.status = 'limpeza';
-        persist(`Check-out concluído. ${fmtMoney(receber)} lançado no financeiro. Quarto ${q.numero} enviado para limpeza.`);
+        persist(`Check-out concluído. ${fmtMoney(receber)} lançado no financeiro. ${q.numero} foi para limpeza.`);
       },
     });
     function closeAndErr(m) { modalRoot.querySelector('form').showError(m); return false; }
@@ -505,7 +510,7 @@
     const atual = hospedagemAtual(id);
     const prox = proximaReserva(id);
     openModal({
-      title: `Quarto ${q.numero} · ${esc(q.tipo)}`,
+      title: `${q.numero} · ${esc(q.tipo)}`,
       submitText: 'Atualizar status',
       body: `
         <div class="summary">
@@ -545,7 +550,7 @@
       return;
     }
     q.status = status;
-    persist(`Quarto ${q.numero}: ${ROOM_STATUS[status].label}.`);
+    persist(`${q.numero}: ${ROOM_STATUS[status].label}.`);
   }
 
   function historicoHospede(id) {
@@ -664,7 +669,7 @@
             const q = getQuarto(m.r.quartoId);
             return `<div class="today-item">
               ${icon('calendar')}<span class="time">${m.hora}</span>
-              <div class="who"><b>${esc(nomeHosp(m.r.hospedeId))}</b><small>Quarto ${q.numero} · ${m.tipo === 'in' ? `${noites(m.r)} diária(s)` : `entrou em ${fmtShort(m.r.entrada)}`}${m.atrasado ? ' · <span style="color:var(--red)">atrasado</span>' : ''}</small></div>
+              <div class="who"><b>${esc(nomeHosp(m.r.hospedeId))}</b><small>${q.numero} · ${m.tipo === 'in' ? `${noites(m.r)} diária(s)` : `entrou em ${fmtShort(m.r.entrada)}`}${m.atrasado ? ' · <span style="color:var(--red)">atrasado</span>' : ''}</small></div>
               ${m.tipo === 'in'
                 ? `<button class="btn sm soft-green" data-action="checkin" data-id="${m.r.id}">Check-in</button>`
                 : `<button class="btn sm soft-blue" data-action="checkout" data-id="${m.r.id}">Check-out</button>`}
@@ -972,7 +977,7 @@
     };
     const lancamento = num(recebido) > 0 ? {
       id: uid(), data: todayISO(), tipo: 'receita', categoria: 'Hospedagem',
-      descricao: `${num(p.restante) > 0 ? 'Sinal' : 'Pagamento'} reserva site ${p.codigo} - ${h.nome} - Quarto ${q.numero}`,
+      descricao: `${num(p.restante) > 0 ? 'Sinal' : 'Pagamento'} reserva site ${p.codigo} - ${h.nome} - ${q.numero}`,
       valor: Math.round(num(recebido) * 100) / 100, forma, reservaId: reserva.id,
     } : null;
     return { reserva, hospede, lancamento };
@@ -1002,7 +1007,7 @@
           const ok = await Nuvem.aprovarPedidoNaNuvem(p.codigo, { ...docs, permitidos: ['pago'], campos: { aprovadoAuto: true } });
           if (ok) {
             if (docs.hospede) novosHospedes.push(docs.hospede);
-            toast(`Reserva do site confirmada automaticamente: ${p.hospede?.nome || p.codigo} · Quarto ${q.numero}`);
+            toast(`Reserva do site confirmada automaticamente: ${p.hospede?.nome || p.codigo} · ${q.numero}`);
           }
         } catch (err) {
           falhouAuto.add(p.codigo); // não insiste em loop; volta a tentar ao recarregar o painel
@@ -1345,11 +1350,11 @@
     </div>
 
     <section class="card">
-      <div class="card-head"><h2>${icon('bed')} Quartos</h2><span class="muted">${Tarifas.doSite ? 'Edite nome e tipo. Capacidade e diária por pessoa vêm do site' : 'Edite nome, tipo, capacidade e diária por pessoa'}</span></div>
+      <div class="card-head"><h2>${icon('bed')} Quartos</h2><span class="muted">${Tarifas.doSite ? 'Edite o tipo. Nome, capacidade e diária por pessoa vêm do site' : 'Edite nome, tipo, capacidade e diária por pessoa'}</span></div>
       <form data-form="quartos">
         <div class="table-wrap"><table><thead><tr><th>Nome do quarto</th><th>Tipo</th><th>Capacidade</th><th>Diária por pessoa (R$)</th><th>Status atual</th></tr></thead><tbody>
           ${db.quartos.map(q => { const doSite = !!Tarifas.quartoSite(q.id), ro = doSite ? 'readonly title="Definido no site (js/config.js)"' : ''; return `<tr>
-            <td><input class="input" style="width:170px" name="${q.id}|numero" value="${esc(q.numero)}" required></td>
+            <td><input class="input" style="width:190px" name="${q.id}|numero" value="${esc(q.numero)}" required ${ro}></td>
             <td><select class="input" name="${q.id}|tipo">${Object.keys(TIPOS_QUARTO).map(t => `<option ${q.tipo === t ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
             <td><input class="input" style="width:90px" type="number" min="1" max="12" name="${q.id}|capacidade" value="${q.capacidade}" ${ro}></td>
             <td><input class="input" style="width:130px" type="number" min="0" step="0.01" name="${q.id}|diaria" value="${q.diaria}" ${ro}></td>
@@ -1821,12 +1826,14 @@
         db = migrarDB(dados);
         if (renomeou) persist('Nomes dos quartos atualizados: Maion e Angorró.');
       }
-      if (sincronizarQuartosComSite()) persist('Capacidade e diária por pessoa dos quartos atualizadas conforme o site.');
+      if (sincronizarQuartosComSite()) persist('Quartos atualizados conforme o site (nome, capacidade e diária).');
+      ordenarQuartos();
 
       render();
       Nuvem.aoMudarStatus(statusSync);
       Nuvem.ouvir((colecao, valor) => {
         if (colecao === 'config') db.config = valor; else db[colecao] = valor;
+        if (colecao === 'quartos') ordenarQuartos();
         if (modalRoot.innerHTML) renderPendente = true; else render();
         if (colecao === 'reservas' || colecao === 'hospedes') aprovarAutomaticos();
       });

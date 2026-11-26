@@ -15,7 +15,8 @@ function uid() { return Date.now().toString(36) + Math.random().toString(36).sli
 
 /* ---------- Identidade da pousada ---------- */
 const NOME_POUSADA = 'Pousada Praia Mar';
-const NOMES_QUARTOS = { q1: 'Baixú', q2: 'Auê', q3: 'Maion', q4: 'Hayô', q5: 'Hahâu', q6: 'Angorró' };
+// Nomes numerados, iguais aos do site (o painel também copia o nome do js/config.js do site)
+const NOMES_QUARTOS = { q1: 'Suíte 03 · Baixú', q2: 'Suíte 04 · Auê', q3: 'Quarto 01 · Maion', q4: 'Suíte 05 · Hayô', q5: 'Suíte 06 · Hahâu', q6: 'Suíte 02 · Angorró' };
 // Grafias usadas antes de alinhar os nomes com o site
 const NOMES_ANTIGOS = { q3: 'Maian', q6: 'Angorô' };
 // id do quarto no site (js/config.js do site) -> id do quarto no painel
