@@ -610,6 +610,8 @@
     if (r.status === 'checkin') out.push(b('checkout', 'checkout', 'Fazer check-out', 'out'));
     if (ativa(r)) out.push(b('res-edit', 'edit', 'Editar'));
     if (r.status === 'reservada') out.push(b('res-cancel', 'ban', 'Cancelar reserva', 'del'));
+    // cancelada antes do botão novo (sem devolver nem arquivar): termina o cancelamento
+    if (r.status === 'cancelada' && !r.arquivada) out.push(b('res-cancel', 'ban', 'Concluir cancelamento (devolver e arquivar)', 'del'));
     if (!ativa(r)) out.push(b('res-del', 'trash', 'Excluir registro', 'del'));
     return `<div class="row-actions">${out.join('')}</div>`;
   }
@@ -759,7 +761,7 @@
           <td>${fmtDate(r.saida)}</td>
           <td>${noites(r)}</td>
           <td><b>${fmtMoney(valorReserva(r))}</b></td>
-          <td>${badge(RES_STATUS, r.status)}${r.cancelamento ? `<small>devolvido ${fmtMoney(r.cancelamento.devolvido)}${r.cancelamento.retido ? ` · retido ${fmtMoney(r.cancelamento.retido)}` : ''}<br>em ${fmtDate(r.cancelamento.em)}</small>` : ''}</td>
+          <td>${badge(RES_STATUS, r.status)}${r.status === 'cancelada' && !r.arquivada ? '<small style="color:var(--red)">cancelamento incompleto: clique em 🚫 para devolver e arquivar</small>' : ''}${r.cancelamento ? `<small>devolvido ${fmtMoney(r.cancelamento.devolvido)}${r.cancelamento.retido ? ` · retido ${fmtMoney(r.cancelamento.retido)}` : ''}<br>em ${fmtDate(r.cancelamento.em)}</small>` : ''}</td>
           <td>${acoesReserva(r)}</td></tr>`;
       }).join('')}
     </tbody></table>`;
@@ -1068,7 +1070,7 @@
     const textoRegra = `Pago há ${regra.passados} dia(s). Devolução integral em até ${regra.dias} dias${regra.especial ? ` (${esc(regra.especial)})` : ''}: `
       + (regra.noPrazo ? '<b>dentro do prazo, devolução integral</b>.' : `<b>fora do prazo, a pousada retém ${Math.round(regra.retencao * 100)}%</b>.`);
     openModal({
-      title: 'Cancelar reserva',
+      title: r.status === 'cancelada' ? 'Concluir cancelamento' : 'Cancelar reserva',
       submitText: viaMP ? 'Cancelar e devolver' : 'Cancelar reserva',
       submitClass: 'danger',
       body: `
