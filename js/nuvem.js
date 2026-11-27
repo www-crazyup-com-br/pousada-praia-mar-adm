@@ -297,13 +297,17 @@ const Nuvem = (() => {
 
   /* Cancela uma reserva num único passo: arquiva a reserva, tira os lançamentos dela do
      financeiro (e grava a retenção, se houver) e marca o pedido do site como cancelado. */
+  // Gravado como transação (e não em lote): assim todos os aparelhos, inclusive este,
+  // recebem a mudança do servidor e a tela, o calendário e as datas do site se atualizam.
   function cancelarReservaNaNuvem({ reserva, apagar = [], novo = null, pedido = null }) {
-    const lote = fs.batch();
-    lote.set(fs.collection('reservas').doc(reserva.id), limpar(reserva));
-    apagar.forEach(id => lote.delete(fs.collection('lancamentos').doc(id)));
-    if (novo) lote.set(fs.collection('lancamentos').doc(novo.id), limpar(novo));
-    if (pedido) lote.update(fs.doc('pedidos_site/' + pedido.codigo), { ...pedido.campos, tratadoEm: firebase.firestore.FieldValue.serverTimestamp() });
-    return lote.commit();
+    return fs.runTransaction(async tx => {
+      const refPedido = pedido ? fs.doc('pedidos_site/' + pedido.codigo) : null;
+      const snapPedido = refPedido ? await tx.get(refPedido) : null; // leituras antes das gravações
+      tx.set(fs.collection('reservas').doc(reserva.id), limpar(reserva));
+      apagar.forEach(id => tx.delete(fs.collection('lancamentos').doc(id)));
+      if (novo) tx.set(fs.collection('lancamentos').doc(novo.id), limpar(novo));
+      if (snapPedido && snapPedido.exists) tx.update(refPedido, { ...pedido.campos, tratadoEm: firebase.firestore.FieldValue.serverTimestamp() });
+    });
   }
   // Comprovante de login do administrador, para o servidor de pagamento conferir quem pede a devolução
   const tokenAdmin = () => (auth && auth.currentUser ? auth.currentUser.getIdToken() : Promise.reject(new Error('Sua sessão expirou. Entre de novo.')));
