@@ -51,6 +51,13 @@ service cloud.firestore {
       allow write: if ehDono() || ehRobo();
     }
 
+    // Datas ocupadas vindas de outros canais (Booking), lidas pelo servidor de pagamento.
+    // Só quarto + datas, sem dados de hóspede. Qualquer um lê; o robô grava.
+    match /publico/externo {
+      allow get: if true;
+      allow write: if ehDono() || ehRobo();
+    }
+
     // Pedidos de reserva feitos pelo site. Qualquer visitante pode CRIAR um pedido
     // (com os campos conferidos abaixo); só o administrador lê, altera ou apaga.
     // O robô de pagamentos cria os pedidos pagos pelo Mercado Pago e marca o pagamento.

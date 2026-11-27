@@ -309,11 +309,27 @@ const Nuvem = (() => {
       if (snapPedido && snapPedido.exists) tx.update(refPedido, { ...pedido.campos, tratadoEm: firebase.firestore.FieldValue.serverTimestamp() });
     });
   }
+  // Datas do Booking lidas pelo servidor de pagamento (publico/externo), em tempo real
+  const ouvirExterno = (aoMudar) => fs.doc('publico/externo').onSnapshot(d => aoMudar(d.exists ? d.data() : null), () => {});
+  /* Grava uma reserva vinda do Booking. Transação, com id fixo por reserva do Booking:
+     se outro aparelho já criou, não cria de novo ("criar" só grava se não existir). */
+  function gravarReservaExterna({ reserva, hospede = null, criar = false }) {
+    const ref = fs.collection('reservas').doc(reserva.id);
+    const refH = hospede ? fs.collection('hospedes').doc(hospede.id) : null;
+    return fs.runTransaction(async tx => {
+      const snap = await tx.get(ref);
+      const snapH = refH ? await tx.get(refH) : null;
+      if (criar && snap.exists) return false;
+      if (refH && !snapH.exists) tx.set(refH, limpar(hospede));
+      tx.set(ref, limpar(reserva));
+      return true;
+    });
+  }
   // Comprovante de login do administrador, para o servidor de pagamento conferir quem pede a devolução
   const tokenAdmin = () => (auth && auth.currentUser ? auth.currentUser.getIdToken() : Promise.reject(new Error('Sua sessão expirou. Entre de novo.')));
 
   return {
-    ouvirPedidos, marcarPedido, apagarPedido, publicarOcupacao, aprovarPedidoNaNuvem, cancelarReservaNaNuvem, tokenAdmin,
+    ouvirPedidos, marcarPedido, apagarPedido, publicarOcupacao, aprovarPedidoNaNuvem, cancelarReservaNaNuvem, tokenAdmin, ouvirExterno, gravarReservaExterna,
     configurado, iniciar, mensagemErro, validarUsuario, validarSenha, forcaSenha, mascararEmail, pareceEmail, normUsuario,
     usuarioAtual, ehDono, sistemaCriado, entrar, criarAdministrador, enviarRecuperacao, sair, dadosUsuario, alterarAcesso,
     marcarAtividade, sessaoExpirada, carregarDados, salvar, ouvir, aoMudarStatus, emulador,

@@ -755,7 +755,7 @@
       ${lista.map(r => {
         const q = getQuarto(r.quartoId);
         return `<tr>
-          <td><b>${esc(nomeHosp(r.hospedeId))}</b><small>${r.pessoas} pessoa(s)${r.obs ? ' · ' + esc(r.obs.slice(0, 40)) : ''}</small></td>
+          <td><b>${esc(nomeHosp(r.hospedeId))}</b>${r.origem === 'booking' ? ' <span class="badge blue">via Booking</span>' : ''}<small>${r.pessoas} pessoa(s)${r.obs ? ' · ' + esc(r.obs.slice(0, 40)) : ''}</small>${conflitoBooking(r) ? `<small style="color:var(--red)">${icon('alert')} Datas em conflito com outra reserva deste quarto: confira no Booking</small>` : ''}</td>
           <td>${q ? `<b>${q.numero}</b><small>${esc(q.tipo)}</small>` : '—'}</td>
           <td>${fmtDate(r.entrada)}<small>${r.hora || ''}</small></td>
           <td>${fmtDate(r.saida)}</td>
@@ -854,11 +854,59 @@
      e pedidos do site pagos (ou aguardando conferência) que ainda não viraram reserva. Só quarto e datas, sem dados do hóspede.
      Grava apenas quando algo mudou. */
   const SITE_DO_QUARTO = Object.fromEntries(Object.entries(QUARTO_DO_SITE).map(([site, painel]) => [painel, site]));
+  /* ===== BOOKING (calendários sincronizados) =====
+     O servidor lê o calendário de cada quarto no Booking a cada 15 min e grava em
+     publico/externo. Aqui cada período do Booking vira uma reserva "via Booking" (id fixo,
+     então nunca duplica), muda de data se mudar lá e é cancelada se sumir de lá. */
+  let externo = null, sincronizandoBk = false, repetirBk = false;
+  const HOSPEDE_BOOKING = { id: 'hosp-booking', nome: 'Hóspede Booking (completar)', cpf: '', telefone: '', email: '', cidade: '', obs: 'Reservas que vêm do Booking: edite a reserva para trocar pelo hóspede certo.', criadoEm: todayISO() };
+  const idBooking = uid => 'bk-' + String(uid).replace(/[^a-zA-Z0-9]/g, '').slice(-60);
+  const conflitoBooking = r => r.origem === 'booking' && ativa(r) && conflitos(r.quartoId, r.entrada, r.saida, r.id).length > 0;
+  async function sincronizarBooking() {
+    if (!db || !externo) return;
+    if (sincronizandoBk) { repetirBk = true; return; }
+    sincronizandoBk = true;
+    try {
+      const t = todayISO();
+      const lista = (externo.bloqueios || []).filter(b => b.origem === 'booking' && b.fim > t && QUARTO_DO_SITE[b.quarto]);
+      const salas = externo.salas || {};
+      const vivos = new Set(lista.map(b => idBooking(b.uid)));
+      for (const b of lista) {
+        const id = idBooking(b.uid), quartoId = QUARTO_DO_SITE[b.quarto], r = getReserva(id);
+        // "eco": o Booking devolvendo uma reserva que saiu daqui (mesmo quarto e mesmas datas
+        // de uma reserva ativa do site/painel, ou o nosso próprio código no evento) → não duplica
+        const eco = /@pousadapraiamar/i.test(b.uid) ||
+          db.reservas.some(x => x.origem !== 'booking' && ativa(x) && x.quartoId === quartoId && x.entrada === b.inicio && x.saida === b.fim);
+        if (!r && eco) continue;
+        if (!r) {
+          const reserva = { id, status: 'reservada', origem: 'booking', bookingUid: b.uid, criadoEm: todayISO(), hospedeId: HOSPEDE_BOOKING.id, quartoId,
+            entrada: b.inicio, saida: b.fim, hora: db.config.horaCheckin, adultos: 1, criancas: 0, pessoas: 1, diaria: 0, extras: 0, desconto: 0,
+            obs: `Reserva do Booking${b.resumo ? ' (' + b.resumo + ')' : ''}: complete hóspede e valores` };
+          const ok = await Nuvem.gravarReservaExterna({ reserva, hospede: HOSPEDE_BOOKING, criar: true }).catch(e => (console.warn('Booking', e), false));
+          if (ok) toast(`Nova reserva do Booking: ${getQuarto(quartoId)?.numero}, ${fmtDate(b.inicio)} a ${fmtDate(b.fim)}`, conflitos(quartoId, b.inicio, b.fim, id).length ? 'warn' : 'ok');
+        } else if (r.status === 'reservada' && (r.entrada !== b.inicio || r.saida !== b.fim || r.quartoId !== quartoId)) {
+          await Nuvem.gravarReservaExterna({ reserva: { ...r, entrada: b.inicio, saida: b.fim, quartoId } }).catch(e => console.warn('Booking', e));
+          toast(`Reserva do Booking alterada: ${getQuarto(quartoId)?.numero}, ${fmtDate(b.inicio)} a ${fmtDate(b.fim)}`);
+        }
+      }
+      // sumiu do Booking (cancelada lá): cancela aqui, só se a leitura daquele quarto deu certo
+      for (const r of db.reservas.filter(x => x.origem === 'booking' && x.status === 'reservada' && x.saida > t && !vivos.has(x.id))) {
+        if (!salas[SITE_DO_QUARTO[r.quartoId]]?.ok) continue;
+        await Nuvem.gravarReservaExterna({ reserva: { ...r, status: 'cancelada', arquivada: true,
+          cancelamento: { em: todayISO(), devolvido: 0, retido: 0, viaMP: false, regra: 'cancelada no Booking', lancamentos: [] } } }).catch(e => console.warn('Booking', e));
+        toast(`Reserva do Booking cancelada lá: ${getQuarto(r.quartoId)?.numero}, ${fmtDate(r.entrada)} a ${fmtDate(r.saida)}`, 'warn');
+      }
+    } finally {
+      sincronizandoBk = false;
+      if (repetirBk) { repetirBk = false; setTimeout(sincronizarBooking, 0); }
+    }
+  }
+
   function publicarOcupacao() {
     if (!db || !pedidosProntos) return;
     const t = todayISO();
     const ocupado = [
-      ...db.reservas.filter(r => ativa(r) && r.saida > t).map(r => ({ quarto: SITE_DO_QUARTO[r.quartoId], inicio: r.entrada, fim: r.saida })),
+      ...db.reservas.filter(r => ativa(r) && r.saida > t).map(r => ({ quarto: SITE_DO_QUARTO[r.quartoId], inicio: r.entrada, fim: r.saida, ...(r.origem ? { origem: r.origem } : {}) })),
       ...pedidosQueOcupam().filter(p => p.fim > t).map(p => ({ quarto: p.quarto, inicio: p.inicio, fim: p.fim })),
     ].filter(o => o.quarto).sort((a, b) => (a.quarto + a.inicio).localeCompare(b.quarto + b.inicio));
     const json = JSON.stringify(ocupado);
@@ -1934,10 +1982,11 @@
         if (colecao === 'config') db.config = valor; else db[colecao] = valor;
         if (colecao === 'quartos') ordenarQuartos();
         if (modalRoot.innerHTML) renderPendente = true; else render();
-        if (colecao === 'reservas' || colecao === 'hospedes') aprovarAutomaticos();
+        if (colecao === 'reservas' || colecao === 'hospedes') { aprovarAutomaticos(); sincronizarBooking(); }
       });
       // Pedidos do site em tempo real; avisa quando chega um novo
       let vistos = null;
+      Nuvem.ouvirExterno(dados => { externo = dados; sincronizarBooking(); });
       Nuvem.ouvirPedidos(lista => {
         pedidos = lista; pedidosErro = null; pedidosProntos = true;
         const chave = p => p.codigo + '|' + p.status + '|' + (alertaAberto(p) ? p.alerta : '');

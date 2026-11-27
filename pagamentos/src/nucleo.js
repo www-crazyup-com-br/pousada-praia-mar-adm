@@ -319,3 +319,40 @@ export function pedidoDoPagamento(pg, codigo) {
   };
 }
 
+
+/* ---------------- calendários (iCal) do Booking e de outros canais ----------------
+   lerIcal: eventos de um .ics (só datas; o Booking não manda nome de hóspede)
+   gerarIcal: calendário de um quarto com as datas ocupadas pelo site/painel */
+export function lerIcal(texto) {
+  const linhas = String(texto || "").replace(/\r\n/g, "\n").replace(/\n[ \t]/g, "").split("\n"); // junta linhas dobradas
+  const eventos = []; let ev = null;
+  const data = (v) => { const m = String(v || "").match(/(\d{4})(\d{2})(\d{2})/); return m ? `${m[1]}-${m[2]}-${m[3]}` : null; };
+  for (const l of linhas) {
+    if (l === "BEGIN:VEVENT") ev = {};
+    else if (l === "END:VEVENT") {
+      if (ev && ev.inicio && ev.fim && ev.fim > ev.inicio) eventos.push(ev);
+      else if (ev && ev.inicio && !ev.fim) eventos.push({ ...ev, fim: somarDias(ev.inicio, 1) });
+      ev = null;
+    } else if (ev) {
+      const i = l.indexOf(":"); if (i < 0) continue;
+      const chave = l.slice(0, i).split(";")[0].toUpperCase(), valor = l.slice(i + 1).trim();
+      if (chave === "DTSTART") ev.inicio = data(valor);
+      else if (chave === "DTEND") ev.fim = data(valor);
+      else if (chave === "UID") ev.uid = valor.slice(0, 200);
+      else if (chave === "SUMMARY") ev.resumo = valor.slice(0, 120);
+    }
+  }
+  return eventos.map((e) => ({ ...e, uid: e.uid || `${e.inicio}_${e.fim}` }));
+}
+export function gerarIcal(quarto, nomeQuarto, periodos, agora = new Date()) {
+  const d = (iso) => iso.replace(/-/g, "");
+  const stamp = agora.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
+  const linhas = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Pousada Praia Mar//Calendario//PT", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+    `X-WR-CALNAME:${nomeQuarto} - Praia Mar Pousada`];
+  for (const p of periodos) {
+    linhas.push("BEGIN:VEVENT", `UID:${quarto}-${d(p.inicio)}-${d(p.fim)}@pousadapraiamar`, `DTSTAMP:${stamp}`,
+      `DTSTART;VALUE=DATE:${d(p.inicio)}`, `DTEND;VALUE=DATE:${d(p.fim)}`, "SUMMARY:Reservado (Praia Mar Pousada)", "END:VEVENT");
+  }
+  linhas.push("END:VCALENDAR");
+  return linhas.join("\r\n") + "\r\n";
+}

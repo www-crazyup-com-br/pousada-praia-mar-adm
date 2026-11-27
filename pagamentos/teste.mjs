@@ -117,5 +117,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
     assert.deepStrictEqual(r.extras, [{ nome: v.extras[0].nome, valor: 1100 }]);
     assert.strictEqual(N.pedidoDoPagamento({ metadata: {} }, "PMABC234"), null);
   });
+  await t("calendários do Booking (iCal)", () => {
+    const ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270220\r\nDTEND;VALUE=DATE:20270223\r\nUID:abc@booking.com\r\nSUMMARY:CLOSED - Not available\r\nEND:VEVENT\r\n"
+      + "BEGIN:VEVENT\r\nDTSTART:20270301T140000Z\r\nDTEND:20270302T110000Z\r\nUID:uid-dobrado\r\n -continua\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270310\r\nUID:sem-fim\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    const evs = N.lerIcal(ics);
+    assert.deepStrictEqual(evs.map((e) => [e.inicio, e.fim, e.uid]), [["2027-02-20", "2027-02-23", "abc@booking.com"], ["2027-03-01", "2027-03-02", "uid-dobrado-continua"], ["2027-03-10", "2027-03-11", "sem-fim"]]);
+    assert.deepStrictEqual(N.lerIcal("lixo"), []);
+    const g = N.gerarIcal("maion", "Quarto 01 · Maion", [{ inicio: "2027-02-20", fim: "2027-02-23" }]);
+    assert.match(g, /DTSTART;VALUE=DATE:20270220\r\nDTEND;VALUE=DATE:20270223/);
+    assert.deepStrictEqual(N.lerIcal(g).map((e) => [e.inicio, e.fim]), [["2027-02-20", "2027-02-23"]]);
+  });
   console.log(`\n${ok} grupos de testes passaram.`);
 })().catch((e) => { console.error("✗", e.message); process.exit(1); });
