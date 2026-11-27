@@ -26,7 +26,7 @@ const lista = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Bool
 function cors(req, env) {
   const origem = req.headers.get("Origin") || "";
   return lista(env.ORIGENS).includes(origem)
-    ? { "Access-Control-Allow-Origin": origem, "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization", "Access-Control-Max-Age": "86400", Vary: "Origin" }
+    ? { "Access-Control-Allow-Origin": origem, "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization", "Access-Control-Max-Age": "86400", Vary: "Origin" }
     : {};
 }
 const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...extra } });
@@ -109,7 +109,7 @@ async function criar(req, env) {
       const a = atual.dados;
       if (!["aguardando-pagamento", "expirado"].includes(a.status)) return json({ erro: "Essa reserva já foi paga.", status: a.status }, 409, h);
       if ((a.hospede?.email || "").toLowerCase() !== p.hospede.email.toLowerCase()) throw N.erro("Código de reserva já usado. Recarregue a página.", 409);
-      if (N.emAnalise(a)) return json({ erro: "O pagamento desta reserva está em análise no Mercado Pago. Aguarde a confirmação antes de pagar de novo.", status: a.status }, 409, h);
+      if (N.emAnalise(a) && !N.aguardandoPix(a)) return json({ erro: "O pagamento desta reserva está em análise no Mercado Pago. Aguarde a confirmação antes de pagar de novo.", status: a.status }, 409, h);
     }
 
     const pedidoRetorno = String(corpo.retorno || "");
@@ -148,11 +148,75 @@ async function criar(req, env) {
       condicao: atual ? { updateTime: atual.updateTime } : { exists: false },
     }]);
 
-    return json({ ok: true, codigo: p.codigo, url: j.init_point, total: v.total, agora: v.agora, restante: v.restante }, 200, h);
+    return json({ ok: true, codigo: p.codigo, url: j.init_point, preferencia: j.id, total: v.total, agora: v.agora, restante: v.restante }, 200, h);
   } catch (e) {
     if (!e.status) log("Erro ao criar pagamento", { erro: String(e.stack || e) });
     return json({ erro: e.status ? e.message : "Erro inesperado. Tente de novo ou fale com a pousada no WhatsApp." }, e.status || 500, h);
   }
+}
+
+/* Aplica um pagamento do Mercado Pago ao pedido (usado pelo aviso e pelo formulário do site):
+   pago, duplicado, devolvido, conflito de datas, pedido refeito... Grava com conferência de versão. */
+async function processarPagamento(env, pg, id = String(pg.id)) {
+  const codigo = String(pg.external_reference || "");
+  if (!/^PM[A-Z0-9]{6}$/.test(codigo)) return "sem reserva";
+
+  const mp = N.resumoPagamento(pg);
+  const C = await configSite(env);
+  const db = new Firestore(env);
+  // grava com conferência de versão; se outro aviso mexeu no pedido ao mesmo tempo, tenta de novo
+  for (let tentativa = 1; ; tentativa++) {
+    try {
+      let doc = await db.ler(`pedidos_site/${codigo}`);
+      const recriar = !doc;
+      if (recriar) {
+        // pedido excluído antes de o pagamento chegar: refaz com os dados guardados no pagamento
+        const refeito = N.pedidoDoPagamento(pg, codigo);
+        if (!refeito) { log("Pagamento de reserva que não existe e sem dados para refazer", { codigo, id }); break; }
+        doc = { dados: refeito, updateTime: null };
+      }
+      const pedido = doc.dados;
+      const prox = N.proximoStatus(pedido, mp);
+      const virouPago = prox.status === "pago" && pedido.status !== "pago";
+      const upd = recriar ? { ...pedido } : {}, agora = recriar ? ["recebidoEm"] : [];
+      if (prox.gravarMp) { upd.mp = mp; agora.push("mp.atualizadoEm"); }
+      if (prox.divergencia) upd.divergencia = true;
+      if (prox.alerta) { upd.alerta = prox.alerta; upd.alertaResolvido = false; }
+      if (prox.status !== pedido.status) upd.status = prox.status;
+      if (prox.duplicado) {
+        // segundo pagamento aprovado para a mesma reserva: devolve sozinho e registra
+        const lista = pedido.duplicados || [];
+        if (!lista.some((x) => x.pagamentoId === mp.pagamentoId)) {
+          const devolvido = await devolver(env, mp.pagamentoId);
+          upd.duplicados = [...lista, { pagamentoId: mp.pagamentoId, valor: mp.valor, forma: mp.forma, devolvido }];
+          if (!devolvido) { upd.alerta = `Pagamento duplicado (${mp.forma}, transação ${mp.pagamentoId}): devolva o valor no Mercado Pago.`; upd.alertaResolvido = false; }
+        }
+      }
+      const escritas = [];
+      if (virouPago) {
+        agora.push("pagoEm");
+        const oc = await datasOcupadas(db, codigo);
+        if (!N.quartoLivre(C, pedido, oc.ocupadas)) upd.conflito = true; // pagou, mas as datas já estavam tomadas
+        escritas.push({
+          caminho: "publico/ocupacao",
+          dados: { ocupado: [...oc.publicadas, { quarto: pedido.quarto, inicio: pedido.inicio, fim: pedido.fim }] },
+          campos: ["ocupado"], agora: ["atualizadoEm"],
+          condicao: oc.oc ? { updateTime: oc.oc.updateTime } : { exists: false },
+        });
+      }
+      if (Object.keys(upd).length) {
+        escritas.unshift({ caminho: `pedidos_site/${codigo}`, dados: upd, campos: Object.keys(upd), agora,
+          condicao: doc.updateTime ? { updateTime: doc.updateTime } : { exists: false } });
+      }
+      if (escritas.length) await db.gravar(escritas);
+      log("Pagamento processado", { codigo, id, status: mp.status, pedido: upd.status || pedido.status, recriado: recriar, duplicado: !!prox.duplicado });
+      break;
+    } catch (e) {
+      if (e.conflito && tentativa < 4) continue;
+      throw e;
+    }
+  }
+  return "ok";
 }
 
 /* ======================= POST /webhook ======================= */
@@ -177,69 +241,94 @@ async function webhook(req, env) {
     if (r.status === 404) return texto("pagamento não encontrado");
     if (!r.ok) throw new Error(`Mercado Pago respondeu ${r.status}`);
     const pg = await r.json();
-    const codigo = String(pg.external_reference || "");
-    if (!/^PM[A-Z0-9]{6}$/.test(codigo)) return texto("sem reserva");
-
-    const mp = N.resumoPagamento(pg);
-    const C = await configSite(env);
-    const db = new Firestore(env);
-    // grava com conferência de versão; se outro aviso mexeu no pedido ao mesmo tempo, tenta de novo
-    for (let tentativa = 1; ; tentativa++) {
-      try {
-        let doc = await db.ler(`pedidos_site/${codigo}`);
-        const recriar = !doc;
-        if (recriar) {
-          // pedido excluído antes de o pagamento chegar: refaz com os dados guardados no pagamento
-          const refeito = N.pedidoDoPagamento(pg, codigo);
-          if (!refeito) { log("Pagamento de reserva que não existe e sem dados para refazer", { codigo, id }); break; }
-          doc = { dados: refeito, updateTime: null };
-        }
-        const pedido = doc.dados;
-        const prox = N.proximoStatus(pedido, mp);
-        const virouPago = prox.status === "pago" && pedido.status !== "pago";
-        const upd = recriar ? { ...pedido } : {}, agora = recriar ? ["recebidoEm"] : [];
-        if (prox.gravarMp) { upd.mp = mp; agora.push("mp.atualizadoEm"); }
-        if (prox.divergencia) upd.divergencia = true;
-        if (prox.alerta) { upd.alerta = prox.alerta; upd.alertaResolvido = false; }
-        if (prox.status !== pedido.status) upd.status = prox.status;
-        if (prox.duplicado) {
-          // segundo pagamento aprovado para a mesma reserva: devolve sozinho e registra
-          const lista = pedido.duplicados || [];
-          if (!lista.some((x) => x.pagamentoId === mp.pagamentoId)) {
-            const devolvido = await devolver(env, mp.pagamentoId);
-            upd.duplicados = [...lista, { pagamentoId: mp.pagamentoId, valor: mp.valor, forma: mp.forma, devolvido }];
-            if (!devolvido) { upd.alerta = `Pagamento duplicado (${mp.forma}, transação ${mp.pagamentoId}): devolva o valor no Mercado Pago.`; upd.alertaResolvido = false; }
-          }
-        }
-        const escritas = [];
-        if (virouPago) {
-          agora.push("pagoEm");
-          const oc = await datasOcupadas(db, codigo);
-          if (!N.quartoLivre(C, pedido, oc.ocupadas)) upd.conflito = true; // pagou, mas as datas já estavam tomadas
-          escritas.push({
-            caminho: "publico/ocupacao",
-            dados: { ocupado: [...oc.publicadas, { quarto: pedido.quarto, inicio: pedido.inicio, fim: pedido.fim }] },
-            campos: ["ocupado"], agora: ["atualizadoEm"],
-            condicao: oc.oc ? { updateTime: oc.oc.updateTime } : { exists: false },
-          });
-        }
-        if (Object.keys(upd).length) {
-          escritas.unshift({ caminho: `pedidos_site/${codigo}`, dados: upd, campos: Object.keys(upd), agora,
-            condicao: doc.updateTime ? { updateTime: doc.updateTime } : { exists: false } });
-        }
-        if (escritas.length) await db.gravar(escritas);
-        log("Pagamento processado", { codigo, id, status: mp.status, pedido: upd.status || pedido.status, recriado: recriar, duplicado: !!prox.duplicado });
-        break;
-      } catch (e) {
-        if (e.conflito && tentativa < 4) continue;
-        throw e;
-      }
-    }
-    return texto("ok");
+    const res = await processarPagamento(env, pg, id);
+    return texto(res === "sem reserva" ? "sem reserva" : "ok");
   } catch (e) {
     log("Erro ao processar aviso do Mercado Pago", { id, erro: String(e.stack || e) });
     return texto("erro", 500); // o Mercado Pago tenta de novo depois
   }
+}
+
+/* ======================= POST /pagar (formulário do site) =======================
+   Recebe o que o formulário de pagamento do Mercado Pago (Payment Brick) gerou no site:
+   Pix ou cartão (o cartão chega como "token": o número nunca passa por aqui). O valor é
+   SEMPRE o do pedido gravado pelo /criar, nunca o que o navegador mandou. */
+const METODOS_CARTAO = /^[a-z_]{2,30}$/;
+async function pagar(req, env) {
+  const h = cors(req, env);
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
+  if (req.method !== "POST") return json({ erro: "Use POST." }, 405, h);
+  try {
+    const corpo = await req.json().catch(() => ({}));
+    const codigo = String(corpo.codigo || ""), tentativa = String(corpo.tentativa || "").slice(0, 40);
+    if (!/^PM[A-Z0-9]{6}$/.test(codigo) || !tentativa) throw N.erro("Pedido inválido.");
+    const db = new Firestore(env);
+    const doc = await db.ler(`pedidos_site/${codigo}`);
+    if (!doc) throw N.erro("Reserva não encontrada. Volte e tente de novo.", 404);
+    const p = doc.dados;
+    if (["pago", "aprovado"].includes(p.status)) return json({ erro: "Esta reserva já está paga.", situacao: p.status }, 409, h);
+    if (p.status !== "aguardando-pagamento" || !String(p.pagamento || "").startsWith("mp-")) throw N.erro("Esta reserva não está mais aguardando pagamento.", 409);
+    if (N.emAnalise(p) && !N.aguardandoPix(p)) throw N.erro("O pagamento desta reserva está em análise. Aguarde a confirmação antes de pagar de novo.", 409);
+    if (Date.parse(p.expiraEm || 0) < Date.now()) throw N.erro("O tempo para pagar esta reserva acabou. Volte e abra o pagamento de novo.", 409);
+
+    const f = corpo.formData || {};
+    const metodo = String(f.payment_method_id || "");
+    const pix = metodo === "pix";
+    if (!pix && !(METODOS_CARTAO.test(metodo) && f.token)) throw N.erro("Dados do pagamento incompletos. Confira e tente de novo.");
+    const ident = f.payer?.identification;
+    const [nome, ...resto] = String(p.hospede?.nome || "").split(/\s+/);
+    const body = {
+      transaction_amount: p.pagoAgora,
+      description: N.descricaoDoPedido(p),
+      payment_method_id: metodo,
+      payer: {
+        email: String(f.payer?.email || p.hospede?.email || ""),
+        first_name: nome || undefined, last_name: resto.join(" ") || undefined,
+        identification: ident?.number ? { type: String(ident.type || "CPF"), number: String(ident.number).replace(/\D/g, "") } : undefined,
+      },
+      external_reference: codigo,
+      notification_url: `${new URL(req.url).origin}/webhook`,
+      statement_descriptor: "POUSADA PRAIA MAR",
+      metadata: N.metadataDoPedido(p),
+      ...(pix
+        ? { date_of_expiration: p.expiraEm }
+        : { token: String(f.token), installments: Math.max(1, Math.min(12, parseInt(f.installments) || 1)), ...(f.issuer_id ? { issuer_id: String(f.issuer_id) } : {}) }),
+    };
+    const r = await fetch(`${apiMP(env)}/v1/payments`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.MP_ACCESS_TOKEN}`, "Content-Type": "application/json", "X-Idempotency-Key": `pag-${codigo}-${tentativa}` },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(25000),
+    });
+    const pg = await r.json().catch(() => ({}));
+    if (!r.ok || !pg.id) {
+      log("Mercado Pago recusou o pagamento do formulário", { codigo, status: r.status, resposta: pg });
+      throw N.erro(r.status === 400 ? "Algum dado do pagamento foi recusado. Confira e tente de novo." : "Não foi possível processar o pagamento agora. Tente de novo em instantes.", 502);
+    }
+    await processarPagamento(env, pg).catch((e) => log("Pagamento criado, gravação fica para o aviso", { codigo, erro: String(e) }));
+    const tx = pg.point_of_interaction?.transaction_data || {};
+    return json({
+      ok: true, id: pg.id, status: pg.status, detalhe: pg.status_detail,
+      mensagem: pg.status === "rejected" ? N.mensagemRecusa(pg.status_detail) : null,
+      pix: pix ? { codigo: tx.qr_code || "", imagem: tx.qr_code_base64 || "", link: tx.ticket_url || "", expira: p.expiraEm } : null,
+    }, 200, h);
+  } catch (e) {
+    if (!e.status) log("Erro no pagamento do formulário", { erro: String(e.stack || e) });
+    return json({ erro: e.status ? e.message : "Erro inesperado. Tente de novo ou fale com a pousada no WhatsApp." }, e.status || 500, h);
+  }
+}
+
+/* ======================= GET /situacao?codigo= =======================
+   Só a situação do pedido (para a tela do Pix saber quando o pagamento caiu). */
+async function situacao(req, env) {
+  const h = cors(req, env);
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
+  const codigo = new URL(req.url).searchParams.get("codigo") || "";
+  if (!/^PM[A-Z0-9]{6}$/.test(codigo)) return json({ erro: "Pedido inválido." }, 400, h);
+  const doc = await new Firestore(env).ler(`pedidos_site/${codigo}`).catch(() => null);
+  if (!doc) return json({ situacao: "desconhecida" }, 404, h);
+  const p = doc.dados;
+  const pago = ["pago", "aprovado"].includes(p.status) || p.mp?.status === "approved";
+  return json({ situacao: pago ? "pago" : p.status, pagamento: p.mp?.status || null }, 200, { ...h, "Cache-Control": "no-store" });
 }
 
 /* ======================= POST /estornar (painel ADM) =======================
@@ -334,6 +423,8 @@ export default {
     if (pathname === "/criar") return criar(req, env);
     if (pathname === "/webhook") return webhook(req, env);
     if (pathname === "/estornar") return estornar(req, env);
+    if (pathname === "/pagar") return pagar(req, env);
+    if (pathname === "/situacao") return situacao(req, env);
     if (pathname === "/") return texto("Pagamentos Pousada Praia Mar: ok");
     return texto("não encontrado", 404);
   },

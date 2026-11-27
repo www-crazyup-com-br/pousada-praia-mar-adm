@@ -272,6 +272,35 @@ export function seguraDatas(p, agora = Date.now()) {
   return Date.parse(p.expiraEm || 0) > agora || EM_ANALISE.includes(p.mp?.status);
 }
 export const emAnalise = (p) => EM_ANALISE.includes(p.mp?.status);
+// Pix gerado e ainda não pago: o hóspede pode desistir dele e pagar de outro jeito
+export const aguardandoPix = (p) => p.mp?.status === "pending" && p.mp?.statusDetalhe === "pending_waiting_transfer";
+
+/* Metadados guardados no pagamento feito pelo formulário do site (mesmos da cobrança). */
+export function metadataDoPedido(p) {
+  return {
+    reserva: p.codigo, modo: p.pagamento === "mp-integral" ? "integral" : "sinal", quarto: p.quarto, quarto_nome: p.quartoNome,
+    inicio: p.inicio, fim: p.fim, noites: p.noites, adultos: p.adultos, criancas: p.criancas,
+    total: p.total, pago_agora: p.pagoAgora, restante: p.restante,
+    extras: (p.extras || []).map((e) => `${e.nome}|${e.valor}`).join(";"),
+    nome: p.hospede?.nome, email: p.hospede?.email, telefone: p.hospede?.telefone,
+  };
+}
+export const descricaoDoPedido = (p) => `Reserva ${p.quartoNome} · ${diaMes(p.inicio)} a ${diaMes(p.fim)}`.slice(0, 250);
+
+/* Mensagem para o hóspede quando o cartão é recusado (status_detail do Mercado Pago). */
+const RECUSAS = {
+  cc_rejected_insufficient_amount: "O cartão não tem limite suficiente. Tente outro cartão ou pague com Pix.",
+  cc_rejected_bad_filled_security_code: "O código de segurança do cartão está incorreto. Confira e tente de novo.",
+  cc_rejected_bad_filled_date: "A data de validade do cartão está incorreta. Confira e tente de novo.",
+  cc_rejected_bad_filled_card_number: "O número do cartão está incorreto. Confira e tente de novo.",
+  cc_rejected_bad_filled_other: "Algum dado do cartão está incorreto. Confira e tente de novo.",
+  cc_rejected_call_for_authorize: "O banco pediu autorização para este pagamento. Ligue para o seu banco ou use outro cartão.",
+  cc_rejected_card_disabled: "O cartão está bloqueado para compras online. Fale com o seu banco ou use outro cartão.",
+  cc_rejected_duplicated_payment: "Já existe um pagamento igual a este. Confira antes de tentar de novo.",
+  cc_rejected_high_risk: "O pagamento não foi aprovado por segurança. Tente com Pix ou com outro cartão.",
+  cc_rejected_max_attempts: "Você atingiu o limite de tentativas com este cartão. Use outro cartão ou Pix.",
+};
+export const mensagemRecusa = (detalhe) => RECUSAS[detalhe] || "O pagamento não foi aprovado. Tente outro cartão ou pague com Pix.";
 
 /* Refaz o pedido a partir dos metadados do pagamento (pedido excluído do banco). */
 export function pedidoDoPagamento(pg, codigo) {
