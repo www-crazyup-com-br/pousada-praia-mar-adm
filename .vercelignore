@@ -1,0 +1,6 @@
+# Arquivos que nao vao para a Vercel (o servidor de pagamento roda na Cloudflare)
+pagamentos/
+README.md
+firebase.json
+.firebaserc
+firestore.rules

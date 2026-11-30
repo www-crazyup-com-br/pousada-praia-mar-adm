@@ -6,10 +6,13 @@ compatibility_date = "2026-10-01"
 workers_dev = true
 
 [vars]
-SITE_URL = "https://gleidson-desenvolvimento.github.io/pousada-praia-mar/"
+# SITE_URL: de onde o servidor lê o js/config.js (preços). Só publique (wrangler deploy)
+# depois que https://pousadapraiamarcaraiva.com.br/ estiver no ar pela Vercel.
+SITE_URL = "https://pousadapraiamarcaraiva.com.br/"
 # endereços do site que podem pedir pagamento, e para onde o hóspede volta
-ORIGENS = "https://gleidson-desenvolvimento.github.io,http://localhost:8765,http://127.0.0.1:8765"
-RETORNOS = "https://gleidson-desenvolvimento.github.io/pousada-praia-mar/,http://localhost:8765/pousada-praia-mar/,http://127.0.0.1:8765/pousada-praia-mar/"
+# (o endereço antigo do GitHub Pages fica na lista durante a mudança; pode sair depois)
+ORIGENS = "https://pousadapraiamarcaraiva.com.br,https://www.pousadapraiamarcaraiva.com.br,https://gleidson-desenvolvimento.github.io,http://localhost:8765,http://127.0.0.1:8765"
+RETORNOS = "https://pousadapraiamarcaraiva.com.br/,https://www.pousadapraiamarcaraiva.com.br/,https://gleidson-desenvolvimento.github.io/pousada-praia-mar/,http://localhost:8765/pousada-praia-mar/,http://127.0.0.1:8765/pousada-praia-mar/"
 # Firebase (identificadores públicos, os mesmos de js/firebase-config.js)
 FIREBASE_PROJETO = "pousada-praia-mar"
 FIREBASE_API_KEY = "AIzaSyCod01eGg8mCwVEk4jWBYr-IWWO1E3mBOg"
