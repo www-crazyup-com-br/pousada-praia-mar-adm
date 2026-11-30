@@ -11,7 +11,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 (async () => {
   const local = path.join(__dirname, "..", "..", "site pousada praia mar", "js", "config.js");
   const texto = fs.existsSync(local) ? fs.readFileSync(local, "utf8")
-    : await (await fetch("https://gleidson-desenvolvimento.github.io/pousada-praia-mar/js/config.js")).text();
+    : await (await fetch("https://pousadapraiamarcaraiva.com.br/js/config.js")).text();
   const C = N.lerConfig(texto);
   let ok = 0;
   const t = async (nome, fn) => { await fn(); ok++; console.log("✓", nome); };

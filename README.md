@@ -6,7 +6,7 @@ Funciona no computador e no celular com o mesmo login. Os dados ficam na nuvem (
 ## Como usar
 
 Acesse pelo endereço do painel (no computador ou no celular):
-**https://adm.pousadapraiamarcaraiva.com.br/** (hospedado na Vercel; o endereço antigo do GitHub Pages vale até a mudança terminar)
+**https://adm.pousadapraiamarcaraiva.com.br/** (hospedado na Vercel)
 
 - **Primeiro acesso:** o sistema pede para criar o usuário, o e-mail de recuperação e a senha do administrador. Não existe senha padrão.
 - **Login:** usuário (ou e-mail) e senha, em qualquer aparelho.
@@ -43,7 +43,7 @@ img/logo.jpg           logo da pousada
 
 1. Em https://console.firebase.google.com, crie um projeto (o Google Analytics pode ficar desativado).
 2. **Authentication → Começar → E-mail/senha → Ativar**.
-3. **Authentication → Configurações → Domínios autorizados**: adicione `adm.pousadapraiamarcaraiva.com.br` (e `gleidson-desenvolvimento.github.io` enquanto o endereço antigo estiver em uso).
+3. **Authentication → Configurações → Domínios autorizados**: adicione `adm.pousadapraiamarcaraiva.com.br`.
 4. **Firestore Database → Criar banco de dados**: local `southamerica-east1 (São Paulo)`, modo **produção**.
 5. **Firestore Database → Regras**: cole o conteúdo de `firestore.rules` e clique em **Publicar**.
 6. **Configurações do projeto → Seus apps → Web (`</>`)**: registre o app e copie o objeto `firebaseConfig` para `js/firebase-config.js`.
