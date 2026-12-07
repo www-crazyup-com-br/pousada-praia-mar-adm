@@ -7,3 +7,6 @@ node_modules/
 .firebase/
 firebase-debug.log
 .vercel
+
+.vercel
+.env*
