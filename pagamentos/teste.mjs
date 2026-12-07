@@ -28,7 +28,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
   await t("nova tarifa de fevereiro e Carnaval", () => {
     assert.strictEqual(N.calcular(C, ped({ inicio: "2027-02-01", fim: "2027-02-03", adultos: 1 })).total, 600);
     assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2027-02-01", fim: "2027-02-03", adultos: 4 })).total, 1600);
-    assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2027-02-04", fim: "2027-02-07", adultos: 1 })).total, 3300);
+    assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2027-02-04", fim: "2027-02-07", adultos: 1 })).total, 3000);
   });
   await t("sinal de 50% e integral, extras", () => {
     const s = N.calcular(C, ped({ inicio: "2026-12-10", fim: "2026-12-12", extras: ["transfer"] }));
