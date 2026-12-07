@@ -25,9 +25,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
   await t("Réveillon por pessoa, com noites normais antes", () => {
     assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2026-12-25", fim: "2026-12-28", adultos: 1 })).total, 1900);
   });
-  await t("nova tarifa de fevereiro e Carnaval", () => {
-    assert.strictEqual(N.calcular(C, ped({ inicio: "2027-02-01", fim: "2027-02-03", adultos: 1 })).total, 600);
-    assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2027-02-01", fim: "2027-02-03", adultos: 4 })).total, 1600);
+  await t("Janeiro até 03/02, Carnaval e nova tarifa depois dele", () => {
+    assert.strictEqual(N.calcular(C, ped({ inicio: "2027-01-09", fim: "2027-01-11", adultos: 1 })).total, 800);
+    assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2027-02-02", fim: "2027-02-04", adultos: 4 })).total, 1600);
+    assert.strictEqual(N.calcular(C, ped({ inicio: "2027-02-10", fim: "2027-02-12", adultos: 1 })).total, 600);
+    assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2027-02-10", fim: "2027-02-12", adultos: 4 })).total, 1600);
     assert.strictEqual(N.calcular(C, ped({ quarto: "aue", inicio: "2027-02-04", fim: "2027-02-07", adultos: 1 })).total, 3000);
   });
   await t("sinal de 50% e integral, extras", () => {
