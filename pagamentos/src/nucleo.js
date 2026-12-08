@@ -143,7 +143,7 @@ function telefoneMP(tel) {
   return d.length >= 10 ? { area_code: d.slice(0, 2), number: d.slice(2) } : undefined;
 }
 
-export function montarPreferencia(C, p, v, { retorno, notificacao, agora = new Date(), minutos = 60, parcelasMax = 12 }) {
+export function montarPreferencia(C, p, v, { retorno, notificacao, agora = new Date(), minutos = 30, parcelasMax = 12 }) {
   const [nome, ...resto] = p.hospede.nome.split(/\s+/);
   const cpf = p.hospede.cpf.replace(/\D/g, "");
   const expira = new Date(agora.getTime() + minutos * 60000).toISOString().replace("Z", "-00:00");
@@ -265,15 +265,37 @@ export function proximoStatus(pedido, mp) {
 }
 
 /* Pedido do Mercado Pago ainda sem pagamento que segura as datas: dentro da
-   validade do checkout (60 min) ou com pagamento em análise/pendente. */
+   validade do checkout (30 min, o mínimo que o Mercado Pago aceita para o Pix) ou com
+   pagamento de cartão em análise. O Pix gerado e não pago vence junto com o checkout
+   (mais 5 min de folga para o aviso de um pagamento feito no último minuto): não fica
+   esperando o Mercado Pago avisar que ele venceu, aviso que às vezes demora ou não vem. */
 const EM_ANALISE = ["pending", "in_process", "authorized"];
+const FOLGA_PIX = 5 * 60000;
+export const aguardandoPix = (p) => p.mp?.status === "pending" && p.mp?.statusDetalhe === "pending_waiting_transfer";
 export function seguraDatas(p, agora = Date.now()) {
   if (p.status !== "aguardando-pagamento" || !String(p.pagamento || "").startsWith("mp-")) return false;
-  return Date.parse(p.expiraEm || 0) > agora || EM_ANALISE.includes(p.mp?.status);
+  const expira = Date.parse(p.expiraEm || 0) || 0;
+  if (expira > agora) return true;
+  if (aguardandoPix(p)) return expira + FOLGA_PIX > agora;
+  return EM_ANALISE.includes(p.mp?.status);
 }
 export const emAnalise = (p) => EM_ANALISE.includes(p.mp?.status);
-// Pix gerado e ainda não pago: o hóspede pode desistir dele e pagar de outro jeito
-export const aguardandoPix = (p) => p.mp?.status === "pending" && p.mp?.statusDetalhe === "pending_waiting_transfer";
+/* Pedido parado que já pode virar "expirado" (o quarto volta a ficar livre no painel):
+   não segura mais as datas e o checkout venceu (pedidos antigos sem validade: 24 h). */
+export function podeExpirar(p, agora = Date.now()) {
+  if (p.status !== "aguardando-pagamento" || !String(p.pagamento || "").startsWith("mp-")) return false;
+  if (seguraDatas(p, agora)) return false;
+  return p.expiraEm ? true : (p.recebidoEm?.ms || 0) < agora - 24 * 3600000;
+}
+/* O hóspede desistiu na tela de pagamento: libera na hora, se nada foi pago nem está em
+   análise. Pix gerado só com "desistirPix" (ele tocou em voltar na tela do Pix): ao só fechar
+   a página o Pix segue valendo até vencer, porque ele pode estar pagando pelo app do banco. */
+export function podeLiberar(p, email, { desistirPix = false } = {}) {
+  if (!p || p.status !== "aguardando-pagamento" || !String(p.pagamento || "").startsWith("mp-")) return false;
+  if (String(p.hospede?.email || "").toLowerCase() !== String(email || "").trim().toLowerCase()) return false;
+  if (aguardandoPix(p)) return desistirPix;
+  return !p.mp?.status || !EM_ANALISE.includes(p.mp.status) && p.mp.status !== "approved";
+}
 
 /* Metadados guardados no pagamento feito pelo formulário do site (mesmos da cobrança). */
 export function metadataDoPedido(p) {

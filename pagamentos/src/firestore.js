@@ -26,6 +26,9 @@ export const dec = (v) =>
   "mapValue" in v ? Object.fromEntries(Object.entries(v.mapValue.fields || {}).map(([k, x]) => [k, dec(x)])) :
   null;
 
+// login do robô guardado entre execuções (o token vale 1 h; renova com 10 min de folga)
+let loginGuardado = { token: null, ate: 0, chave: "" };
+
 const docJS = (d) => ({ dados: dec({ mapValue: { fields: d.fields || {} } }), updateTime: d.updateTime, nome: d.name });
 
 export class Firestore {
@@ -38,6 +41,8 @@ export class Firestore {
 
   async entrar() {
     if (this.token) return this.token;
+    const chave = `${this.env.ROBO_EMAIL}|${this.env.IDENTITY_URL || ""}`;
+    if (loginGuardado.token && loginGuardado.chave === chave && loginGuardado.ate > Date.now()) return (this.token = loginGuardado.token);
     const r = await fetch(`${this.env.IDENTITY_URL || "https://identitytoolkit.googleapis.com/v1"}/accounts:signInWithPassword?key=${this.env.FIREBASE_API_KEY}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: this.env.ROBO_EMAIL, password: this.env.ROBO_SENHA, returnSecureToken: true }),
@@ -45,6 +50,7 @@ export class Firestore {
     const j = await r.json();
     if (!r.ok) throw new Error(`Login do robô falhou: ${j.error?.message || r.status}`);
     this.token = j.idToken;
+    loginGuardado = { token: j.idToken, ate: Date.now() + (Number(j.expiresIn) || 3600) * 1000 - 600000, chave };
     return this.token;
   }
 

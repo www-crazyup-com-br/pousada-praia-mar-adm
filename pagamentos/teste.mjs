@@ -63,7 +63,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
     assert.strictEqual(pref.auto_return, "approved");
     assert.strictEqual(pref.back_urls.success, "https://site/?retorno=mp&reserva=PMABC234&situacao=aprovado");
     assert.deepStrictEqual(pref.payer.phone, { area_code: "73", number: "999990000" });
-    assert.strictEqual(pref.expiration_date_to, "2026-11-17T13:00:00.000-00:00");
+    assert.strictEqual(pref.expiration_date_to, "2026-11-17T12:30:00.000-00:00"); // 30 min
   });
   await t("assinatura do aviso (x-signature)", async () => {
     const segredo = "abc123", ts = "1742505638683", requestId = "req-1", dataId = "123456";
@@ -110,6 +110,25 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
     assert.strictEqual(N.seguraDatas({ ...base, expiraEm: "2026-11-26T11:00:00.000-00:00", mp: { status: "in_process" } }, agora), true); // cartão em análise
     assert.strictEqual(N.seguraDatas({ ...base, pagamento: "pix-sinal", expiraEm: "2026-11-26T12:30:00.000-00:00" }, agora), false); // pedido antigo, fora do Mercado Pago
     assert.strictEqual(N.seguraDatas({ ...base, status: "pago", expiraEm: "2026-11-26T12:30:00.000-00:00" }, agora), false);
+  });
+  await t("quarto liberado rápido: Pix vencido, expiração e desistência", () => {
+    const agora = Date.parse("2026-11-26T12:00:00Z");
+    const pix = { status: "aguardando-pagamento", pagamento: "mp-sinal", hospede: { email: "Maria@Example.com" }, mp: { status: "pending", statusDetalhe: "pending_waiting_transfer", pagamentoId: "9" } };
+    assert.strictEqual(N.seguraDatas({ ...pix, expiraEm: "2026-11-26T11:57:00.000-00:00" }, agora), true); // venceu há 3 min: folga para um pagamento de último minuto
+    assert.strictEqual(N.seguraDatas({ ...pix, expiraEm: "2026-11-26T11:50:00.000-00:00" }, agora), false); // venceu há 10 min: libera sem esperar o Mercado Pago
+    assert.strictEqual(N.seguraDatas({ ...pix, mp: { status: "in_process" }, expiraEm: "2026-11-26T11:00:00.000-00:00" }, agora), true); // cartão em análise segura
+    assert.strictEqual(N.podeExpirar({ ...pix, expiraEm: "2026-11-26T11:50:00.000-00:00" }, agora), true);
+    assert.strictEqual(N.podeExpirar({ ...pix, expiraEm: "2026-11-26T12:10:00.000-00:00" }, agora), false);
+    assert.strictEqual(N.podeExpirar({ status: "aguardando-pagamento", pagamento: "mp-sinal", recebidoEm: { ms: agora - 3600000 } }, agora), false); // antigo sem validade: 24 h
+    assert.strictEqual(N.podeExpirar({ status: "pago", pagamento: "mp-sinal", expiraEm: "2026-11-26T11:00:00.000-00:00" }, agora), false);
+    const aberto = { status: "aguardando-pagamento", pagamento: "mp-sinal", hospede: { email: "maria@example.com" } };
+    assert.strictEqual(N.podeLiberar(aberto, " MARIA@example.com"), true);
+    assert.strictEqual(N.podeLiberar(aberto, "outra@example.com"), false);
+    assert.strictEqual(N.podeLiberar({ ...aberto, mp: { status: "rejected" } }, "maria@example.com"), true); // cartão recusado: pode liberar
+    assert.strictEqual(N.podeLiberar({ ...aberto, mp: { status: "in_process" } }, "maria@example.com"), false);
+    assert.strictEqual(N.podeLiberar({ ...aberto, status: "pago" }, "maria@example.com"), false);
+    assert.strictEqual(N.podeLiberar(pix, "maria@example.com"), false); // só fechou a página: o Pix segue valendo
+    assert.strictEqual(N.podeLiberar(pix, "maria@example.com", { desistirPix: true }), true); // tocou em voltar no Pix
   });
   await t("pedido refeito a partir do pagamento", () => {
     const p = ped({ inicio: "2026-12-10", fim: "2026-12-12", extras: ["transfer"] });

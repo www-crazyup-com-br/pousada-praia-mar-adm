@@ -19,10 +19,10 @@ ROBO_EMAIL = "robo-pagamentos@pousada-praia-mar.firebaseapp.com"
 # A privada é a senha VAPID_PRIVADA. Trocar o par obriga todos a ativar os avisos de novo.
 VAPID_PUBLICA = "BJoGWmNsL5KptlGr0ZXLE4XPCgw9uddphIaUSMMBSfymKK1je6DVVE-trZUK0ztatJU-9-I2EQ3Bsxl2z0YVBgk"
 
-# todo dia às 4h (horário de Brasília): expira pedidos sem pagamento
-# a cada 15 minutos: lê os calendários do Booking
+# a cada minuto: expira pedidos cujo pagamento venceu (o quarto volta a ficar livre no painel)
+# e, de 15 em 15 minutos, lê os calendários do Booking
 [triggers]
-crons = ["0 7 * * *", "*/15 * * * *"]
+crons = ["* * * * *"]
 
 [observability]
 enabled = true

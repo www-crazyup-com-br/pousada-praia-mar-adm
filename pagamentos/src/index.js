@@ -10,8 +10,9 @@
                   e as datas entram em publico/ocupacao. Os administradores
                   recebem um aviso no celular/computador (avisos_push).
    POST /aviso-teste  o painel pede um aviso de teste para o próprio aparelho.
-   todo dia       marca como "expirado" o pedido que ficou sem pagamento
-                  por mais de 24 horas (gatilho em wrangler.toml).
+   POST /liberar  o hóspede desistiu na tela de pagamento: o quarto volta a ficar livre na hora.
+   a cada minuto  marca como "expirado" o pedido cujo checkout venceu sem pagamento
+                  (30 min; gatilho em wrangler.toml). A cada 15 min lê os calendários do Booking.
 
    Senhas (nunca no código; gravadas com "npx wrangler secret put NOME"):
    MP_ACCESS_TOKEN    Access Token do Mercado Pago (teste ou produção)
@@ -399,6 +400,43 @@ async function avisoTeste(req, env) {
   }
 }
 
+/* ======================= POST /liberar (site) =======================
+   { codigo, email }: o hóspede voltou ou fechou a tela de pagamento sem pagar. O pedido vira
+   "expirado" e o checkout do Mercado Pago é encerrado, então o quarto fica livre na hora para
+   outra pessoa. Não mexe em pedido pago ou em análise. Pix gerado: só com desistirPix (o Pix é
+   cancelado no Mercado Pago); sem isso ele vence sozinho em 30 min. Aceita texto puro
+   (navigator.sendBeacon, usado quando a página fecha). */
+async function liberar(req, env) {
+  const h = cors(req, env);
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
+  if (req.method !== "POST") return json({ erro: "Use POST." }, 405, h);
+  try {
+    const corpo = JSON.parse((await req.text()) || "{}");
+    const codigo = String(corpo.codigo || "");
+    if (!/^PM[A-Z0-9]{6}$/.test(codigo)) return json({ ok: false }, 200, h);
+    const db = new Firestore(env);
+    const doc = await db.ler(`pedidos_site/${codigo}`);
+    const desistirPix = corpo.desistirPix === true;
+    if (!doc || !N.podeLiberar(doc.dados, corpo.email, { desistirPix })) return json({ ok: false }, 200, h);
+    if (N.aguardandoPix(doc.dados)) {
+      // cancela o Pix no Mercado Pago; se ele já foi pago nesse meio-tempo, o cancelamento é recusado e nada muda
+      const r = await fetch(`${apiMP(env)}/v1/payments/${encodeURIComponent(doc.dados.mp.pagamentoId)}`, {
+        method: "PUT", headers: { Authorization: `Bearer ${env.MP_ACCESS_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "cancelled" }), signal: AbortSignal.timeout(10000),
+      });
+      if (!r.ok) { log("Pix não cancelado ao liberar", { codigo, status: r.status }); return json({ ok: false }, 200, h); }
+    }
+    await db.gravar([{ caminho: `pedidos_site/${codigo}`, dados: { status: "expirado", liberado: true }, campos: ["status", "liberado"],
+      agora: ["liberadoEm"], condicao: { updateTime: doc.updateTime } }]);
+    if (doc.dados.mpPreferencia) await encerrarCheckout(env, doc.dados.mpPreferencia).catch(() => {});
+    log("Quarto liberado: hóspede desistiu do pagamento", { codigo });
+    return json({ ok: true }, 200, h);
+  } catch (e) {
+    if (!e.conflito) log("Erro ao liberar", { erro: String(e.stack || e) });
+    return json({ ok: false }, 200, h);
+  }
+}
+
 /* ======================= POST /estornar (painel ADM) =======================
    Cancela a reserva devolvendo o valor (total ou parcial) pelo Mercado Pago.
    Só aceita a conta do administrador: o login do painel (Firebase) é conferido
@@ -526,9 +564,9 @@ async function importarBooking(env) {
 /* ======================= todo dia: expirar pedidos ======================= */
 async function expirar(env) {
   const db = new Firestore(env);
-  const limite = Date.now() - 24 * 3600000;
-  const velhos = (await db.onde("pedidos_site", "status", "aguardando-pagamento"))
-    .filter((d) => String(d.dados.pagamento || "").startsWith("mp-") && d.dados.recebidoEm?.ms < limite && !N.emAnalise(d.dados));
+  const agora = Date.now();
+  const velhos = (await db.onde("pedidos_site", "status", "aguardando-pagamento")).filter((d) => N.podeExpirar(d.dados, agora));
+  if (!velhos.length) return;
   for (let i = 0; i < velhos.length; i += 400) {
     await db.gravar(velhos.slice(i, i + 400).map((d) => ({
       caminho: d.nome.split("/documents/")[1], dados: { status: "expirado" }, campos: ["status"], condicao: { updateTime: d.updateTime },
@@ -544,6 +582,7 @@ export default {
     if (pathname === "/webhook") return webhook(req, env, ctx);
     if (pathname === "/estornar") return estornar(req, env);
     if (pathname === "/aviso-teste") return avisoTeste(req, env);
+    if (pathname === "/liberar") return liberar(req, env);
     if (pathname === "/pagar") return pagar(req, env, ctx);
     if (pathname === "/situacao") return situacao(req, env);
     const ical = pathname.match(/^\/ical\/([a-z]+)\.ics$/);
@@ -552,7 +591,9 @@ export default {
     return texto("não encontrado", 404);
   },
   async scheduled(evento, env, ctx) {
-    if (evento.cron === "0 7 * * *") ctx.waitUntil(expirar(env));
-    else ctx.waitUntil(importarBooking(env).catch((e) => log("Erro ao ler o Booking", { erro: String(e.stack || e) })));
+    // a cada minuto: pedidos vencidos; a cada 15 minutos: calendários do Booking
+    ctx.waitUntil(expirar(env).catch((e) => log("Erro ao expirar pedidos", { erro: String(e.stack || e) })));
+    if (new Date(evento.scheduledTime || Date.now()).getUTCMinutes() % 15 === 0)
+      ctx.waitUntil(importarBooking(env).catch((e) => log("Erro ao ler o Booking", { erro: String(e.stack || e) })));
   },
 };
