@@ -51,7 +51,7 @@ service cloud.firestore {
       allow write: if ehDono() || ehRobo();
     }
 
-    // Datas ocupadas vindas de outros canais (Booking), lidas pelo servidor de pagamento.
+    // Datas ocupadas vindas de outros canais (Booking e Expedia), lidas pelo servidor de pagamento.
     // Só quarto + datas, sem dados de hóspede. Qualquer um lê; o robô grava.
     match /publico/externo {
       allow get: if true;

@@ -12,7 +12,7 @@
    POST /aviso-teste  o painel pede um aviso de teste para o próprio aparelho.
    POST /liberar  o hóspede desistiu na tela de pagamento: o quarto volta a ficar livre na hora.
    a cada minuto  marca como "expirado" o pedido cujo checkout venceu sem pagamento
-                  (30 min; gatilho em wrangler.toml). A cada 15 min lê os calendários do Booking.
+                  (30 min; gatilho em wrangler.toml) e lê os calendários do Booking e do Expedia.
 
    Senhas (nunca no código; gravadas com "npx wrangler secret put NOME"):
    MP_ACCESS_TOKEN    Access Token do Mercado Pago (teste ou produção)
@@ -500,65 +500,107 @@ async function estornar(req, env) {
   }
 }
 
-/* ======================= Booking: calendários (iCal) =======================
-   GET /ical/<quarto>.ics?chave=...  calendário do quarto para o Booking importar: datas
-       ocupadas pelo site e pelo painel (as que vieram do próprio Booking ficam de fora).
-   a cada 15 min: lê o calendário de cada quarto no Booking (env.BOOKING_ICAL, um JSON
-       { "maion": "https://...ics", ... }) e grava em publico/externo. O site bloqueia essas
-       datas e o painel cria/atualiza/cancela a reserva "via Booking". */
-async function icalDoQuarto(req, env, quarto) {
-  if (!env.ICAL_CHAVE || new URL(req.url).searchParams.get("chave") !== env.ICAL_CHAVE) return texto("não autorizado", 403);
+/* ======================= Booking e Expedia: calendários (iCal) =======================
+   GET /ical/<canal>/<quarto>.ics?chave=...   (canal = booking ou expedia)
+   GET /ical/<quarto>.ics?chave=...&canal=... (o mesmo; sem canal vale "booking")
+       calendário do quarto para o canal importar: datas do site, do painel, do config.js
+       e do outro canal (as que vieram do próprio canal ficam de fora; regras em nucleo.js).
+   a cada minuto: lê o calendário de cada quarto em cada canal (env.CANAIS_ICAL, um JSON
+       { "booking": { "maion": "https://...ics", ... }, "expedia": { ... } }; o antigo
+       BOOKING_ICAL, só com o Booking, ainda vale) e grava em publico/externo. O site bloqueia
+       essas datas e o painel cria/atualiza/cancela a reserva "via Booking" ou "via Expedia". */
+function canaisIcal(env) {
+  let m = {};
+  try { m = JSON.parse(env.CANAIS_ICAL || "{}"); } catch { log("CANAIS_ICAL inválido"); }
+  if (!m.booking && env.BOOKING_ICAL) { try { m.booking = JSON.parse(env.BOOKING_ICAL); } catch { log("BOOKING_ICAL inválido"); } }
+  const out = {};
+  for (const canal of N.CANAIS) {
+    const quartos = Object.entries(m[canal] || {}).filter(([q, url]) => /^[a-z]+$/.test(q) && /^https:\/\//.test(String(url)));
+    if (quartos.length) out[canal] = Object.fromEntries(quartos);
+  }
+  return out;
+}
+
+async function icalDoQuarto(req, env, quarto, canalDoCaminho) {
+  const u = new URL(req.url);
+  if (!env.ICAL_CHAVE || u.searchParams.get("chave") !== env.ICAL_CHAVE) return texto("não autorizado", 403);
+  const canal = canalDoCaminho || u.searchParams.get("canal") || "booking";
+  if (!N.CANAIS.includes(canal)) return texto("canal desconhecido", 404);
   const C = await configSite(env);
   const q = C.quartos.find((x) => x.id === quarto);
   if (!q) return texto("quarto não encontrado", 404);
   const db = new Firestore(env);
-  const [oc, pagos] = await Promise.all([db.ler("publico/ocupacao"), db.onde("pedidos_site", "status", "pago")]);
-  const hoje = N.hojeBR();
-  const chave = (o) => `${o.inicio}|${o.fim}`;
-  const vistos = new Set(), periodos = [];
-  const add = (o) => { if (o.quarto === quarto && o.fim > hoje && o.origem !== "booking" && !vistos.has(chave(o))) { vistos.add(chave(o)); periodos.push(o); } };
-  (oc?.dados.ocupado || []).forEach(add);
-  pagos.map((d) => d.dados).forEach((p) => add({ quarto: p.quarto, inicio: p.inicio, fim: p.fim }));
-  (C.bloqueios || []).forEach(add);
-  periodos.sort((a, b) => a.inicio.localeCompare(b.inicio));
+  const [oc, pagos, ext] = await Promise.all([
+    db.ler("publico/ocupacao"), db.onde("pedidos_site", "status", "pago"), db.ler("publico/externo").catch(() => null),
+  ]);
+  const periodos = N.periodosParaCanal({
+    quarto, canal, hoje: N.hojeBR(),
+    ocupado: oc?.dados.ocupado || [],
+    pagos: pagos.map((d) => ({ quarto: d.dados.quarto, inicio: d.dados.inicio, fim: d.dados.fim })),
+    bloqueiosSite: C.bloqueios || [],
+    externos: ext?.dados.bloqueios || [],
+  });
   return new Response(N.gerarIcal(quarto, q.nome, periodos), { headers: { "Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
-async function importarBooking(env) {
-  let mapa = {};
-  try { mapa = JSON.parse(env.BOOKING_ICAL || "{}"); } catch { log("BOOKING_ICAL inválido"); return; }
-  const quartos = Object.keys(mapa);
-  if (!quartos.length) return;
+async function lerCalendario(url) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { "User-Agent": "PraiaMarPousada-Calendario/1.0" }, cf: { cacheTtl: 0 } });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const txt = await r.text();
+  if (!/BEGIN:VCALENDAR/.test(txt)) throw new Error("resposta não é um calendário");
+  return N.lerIcal(txt);
+}
+
+async function importarCanais(env) {
+  const mapa = canaisIcal(env);
+  const canais = Object.keys(mapa);
+  if (!canais.length) return;
   const db = new Firestore(env);
-  const atual = await db.ler("publico/externo").catch(() => null);
+  const [atual, oc, C] = await Promise.all([
+    db.ler("publico/externo").catch(() => null), db.ler("publico/ocupacao").catch(() => null), configSite(env).catch(() => null),
+  ]);
   const anteriores = atual?.dados.bloqueios || [];
-  const salas = { ...(atual?.dados.salas || {}) };
-  const hoje = N.hojeBR();
-  let bloqueios = anteriores.filter((b) => !quartos.includes(b.quarto)); // quartos que não estão no mapa ficam como estavam
-  for (const quarto of quartos) {
-    try {
-      const r = await fetch(mapa[quarto], { signal: AbortSignal.timeout(15000), headers: { "User-Agent": "PraiaMarPousada-Calendario/1.0" } });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const txt = await r.text();
-      if (!/BEGIN:VCALENDAR/.test(txt)) throw new Error("resposta não é um calendário");
-      const evs = N.lerIcal(txt).filter((e) => e.fim > hoje);
-      bloqueios.push(...evs.map((e) => ({ quarto, inicio: e.inicio, fim: e.fim, uid: `${quarto}:${e.uid}`, resumo: e.resumo || "", origem: "booking" })));
-      salas[quarto] = { ok: true, eventos: evs.length, em: new Date().toISOString() };
-    } catch (e) {
-      // falhou a leitura: mantém o que já sabíamos daquele quarto (não libera datas por erro de rede)
-      bloqueios.push(...anteriores.filter((b) => b.quarto === quarto));
-      salas[quarto] = { ok: false, erro: String(e.message || e).slice(0, 120), em: new Date().toISOString() };
+  const salasAntes = atual?.dados.salas || {};
+  const salas = {};
+  for (const c of N.CANAIS) if (salasAntes[c] && typeof salasAntes[c] === "object" && !("ok" in salasAntes[c])) salas[c] = { ...salasAntes[c] };
+  const hoje = N.hojeBR(), agora = new Date().toISOString();
+  const ocupado = oc?.dados.ocupado || [], bloqueiosSite = C?.bloqueios || [];
+
+  // todos os calendários ao mesmo tempo
+  const leituras = await Promise.all(canais.flatMap((canal) => Object.entries(mapa[canal]).map(async ([quarto, url]) => {
+    try { return { canal, quarto, ok: true, evs: (await lerCalendario(url)).filter((e) => e.fim > hoje) }; }
+    catch (e) { return { canal, quarto, ok: false, erro: String(e.message || e).slice(0, 120) }; }
+  })));
+
+  // canais/quartos que não estão mais no mapa ficam como estavam
+  const lidosAgora = new Set(leituras.map((l) => `${l.canal}|${l.quarto}`));
+  let bloqueios = anteriores.filter((b) => !lidosAgora.has(`${b.origem}|${b.quarto}`));
+  for (const canal of canais) {
+    const lidos = [];
+    for (const l of leituras.filter((x) => x.canal === canal)) {
+      salas[canal] = salas[canal] || {};
+      if (l.ok) {
+        lidos.push(...l.evs.map((e) => ({ quarto: l.quarto, inicio: e.inicio, fim: e.fim, uid: `${l.quarto}:${e.uid}`, resumo: e.resumo || "", origem: canal })));
+        salas[canal][l.quarto] = { ok: true, eventos: l.evs.length, em: agora };
+      } else {
+        // falhou a leitura: mantém o que já sabíamos daquele quarto (não libera datas por erro de rede)
+        bloqueios.push(...anteriores.filter((b) => b.origem === canal && b.quarto === l.quarto));
+        salas[canal][l.quarto] = { ok: false, erro: l.erro, em: agora };
+      }
     }
+    bloqueios.push(...N.marcarEcos({ canal, lidos, anteriores, ocupado, bloqueiosSite, hoje }));
   }
-  bloqueios.sort((a, b) => (a.quarto + a.inicio).localeCompare(b.quarto + b.inicio));
-  // compara sem a hora da leitura e sem depender da ordem dos campos: só grava quando muda
-  // alguma data ou o estado (ok/erro) de algum quarto
-  const assinaturaB = (l) => l.map((b) => [b.quarto, b.inicio, b.fim, b.uid, b.resumo || "", b.origem].join("|")).join("\n");
-  const assinaturaS = (s) => Object.keys(s).sort().map((k) => [k, !!s[k].ok, s[k].erro || "", s[k].eventos ?? ""].join("|")).join("\n");
-  const igual = assinaturaB(anteriores) === assinaturaB(bloqueios) && assinaturaS(atual?.dados.salas || {}) === assinaturaS(salas);
-  if (igual) return;
-  await db.gravar([{ caminho: "publico/externo", dados: { bloqueios, salas }, campos: ["bloqueios", "salas"], agora: ["atualizadoEm"] }]);
-  log("Calendários do Booking lidos", { bloqueios: bloqueios.length, salas });
+  bloqueios.sort((a, b) => (a.quarto + a.inicio + a.origem).localeCompare(b.quarto + b.inicio + b.origem));
+
+  // compara sem a hora da leitura: só grava quando muda alguma data, um eco ou o estado (ok/erro) de algum quarto.
+  // A hora da última leitura que deu certo é regravada a cada 30 min, para o painel mostrar que está vivo.
+  const assinaturaB = (l) => l.map((b) => [b.quarto, b.inicio, b.fim, b.uid, b.resumo || "", b.origem, b.eco ? 1 : 0].join("|")).join("\n");
+  const assinaturaS = (s) => N.CANAIS.flatMap((c) => Object.keys(s[c] || {}).sort().map((q) => [c, q, !!s[c][q].ok, s[c][q].erro || "", s[c][q].eventos ?? ""].join("|"))).join("\n");
+  const ultima = Date.parse(atual?.dados.lidoEm || 0) || 0;
+  const igual = assinaturaB(anteriores) === assinaturaB(bloqueios) && assinaturaS(salasAntes) === assinaturaS(salas);
+  if (igual && Date.now() - ultima < 30 * 60000) return;
+  await db.gravar([{ caminho: "publico/externo", dados: { bloqueios, salas, lidoEm: agora }, campos: ["bloqueios", "salas", "lidoEm"], agora: ["atualizadoEm"] }]);
+  if (!igual) log("Calendários lidos", { bloqueios: bloqueios.length, salas });
 }
 
 /* ======================= todo dia: expirar pedidos ======================= */
@@ -585,15 +627,14 @@ export default {
     if (pathname === "/liberar") return liberar(req, env);
     if (pathname === "/pagar") return pagar(req, env, ctx);
     if (pathname === "/situacao") return situacao(req, env);
-    const ical = pathname.match(/^\/ical\/([a-z]+)\.ics$/);
-    if (ical) return icalDoQuarto(req, env, ical[1]);
+    const ical = pathname.match(/^\/ical\/(?:(booking|expedia)\/)?([a-z]+)\.ics$/);
+    if (ical) return icalDoQuarto(req, env, ical[2], ical[1]);
     if (pathname === "/") return texto("Pagamentos Pousada Praia Mar: ok");
     return texto("não encontrado", 404);
   },
   async scheduled(evento, env, ctx) {
-    // a cada minuto: pedidos vencidos; a cada 15 minutos: calendários do Booking
+    // a cada minuto: pedidos vencidos e calendários do Booking e do Expedia
     ctx.waitUntil(expirar(env).catch((e) => log("Erro ao expirar pedidos", { erro: String(e.stack || e) })));
-    if (new Date(evento.scheduledTime || Date.now()).getUTCMinutes() % 15 === 0)
-      ctx.waitUntil(importarBooking(env).catch((e) => log("Erro ao ler o Booking", { erro: String(e.stack || e) })));
+    ctx.waitUntil(importarCanais(env).catch((e) => log("Erro ao ler os calendários", { erro: String(e.stack || e) })));
   },
 };

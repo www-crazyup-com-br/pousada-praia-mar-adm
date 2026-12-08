@@ -397,3 +397,67 @@ export function gerarIcal(quarto, nomeQuarto, periodos, agora = new Date()) {
   linhas.push("END:VCALENDAR");
   return linhas.join("\r\n") + "\r\n";
 }
+
+/* ---------------- canais sincronizados (Booking e Expedia) ----------------
+   Cada canal recebe um calendário por quarto com tudo o que ocupa o quarto, menos o que
+   veio dele mesmo: reservas do site e do painel, bloqueios do config.js e as reservas do
+   outro canal. Assim uma reserva do Booking fecha a data no Expedia e vice-versa.
+
+   "Eco": o canal devolve no calendário dele as datas que enviamos (o Booking, por exemplo,
+   exporta como "CLOSED - Not available" tudo o que importou). Um evento é eco quando todas
+   as noites dele já estavam no que mandamos para aquele canal. Ecos bloqueiam o site, mas
+   não viram reserva no painel nem são repassados ao outro canal; sem isso uma reserva
+   cancelada ficaria presa num canal pelo outro. Um evento já conhecido mantém a
+   classificação que tinha (eco ou reserva de verdade) enquanto existir, e um evento novo só
+   é comparado com o que já se sabia antes desta leitura: assim duas reservas reais feitas
+   ao mesmo tempo nos dois canais aparecem as duas (e o painel avisa do conflito). */
+export const CANAIS = ["booking", "expedia"];
+export const NOME_CANAL = { booking: "Booking", expedia: "Expedia" };
+
+function noitesDe(periodos, max = 800) {
+  const s = new Set();
+  for (const p of periodos) {
+    let n = 0;
+    for (let d = p.inicio; d < p.fim && n < max; d = somarDias(d, 1), n++) s.add(d);
+  }
+  return s;
+}
+const valido = (o) => o && o.quarto && /^\d{4}-\d{2}-\d{2}$/.test(o.inicio || "") && /^\d{4}-\d{2}-\d{2}$/.test(o.fim || "") && o.fim > o.inicio;
+
+/* Períodos do calendário enviado a um canal, para um quarto. */
+export function periodosParaCanal({ quarto, canal, ocupado = [], pagos = [], bloqueiosSite = [], externos = [], hoje }) {
+  const vistos = new Set(), out = [];
+  const add = (o) => {
+    if (!valido(o) || o.quarto !== quarto || o.fim <= hoje || (o.origem || "") === canal || o.eco) return;
+    const k = `${o.inicio}|${o.fim}`;
+    if (!vistos.has(k)) { vistos.add(k); out.push({ inicio: o.inicio, fim: o.fim }); }
+  };
+  [...ocupado, ...pagos, ...bloqueiosSite, ...externos].forEach(add);
+  return out.sort((a, b) => a.inicio.localeCompare(b.inicio) || a.fim.localeCompare(b.fim));
+}
+
+/* Classifica os eventos lidos de um canal (eco ou não).
+   lidos: [{ quarto, inicio, fim, uid, resumo }] de um canal
+   anteriores: o que estava gravado em publico/externo antes desta leitura
+   ocupado / bloqueiosSite: datas do site e do painel */
+export function marcarEcos({ canal, lidos, anteriores = [], ocupado = [], bloqueiosSite = [], hoje }) {
+  const antes = new Map(anteriores.filter((b) => b.origem === canal).map((b) => [`${b.quarto}|${b.inicio}|${b.fim}`, !!b.eco]));
+  const enviados = {};
+  const mandados = (quarto) => enviados[quarto] || (enviados[quarto] = noitesDe(periodosParaCanal({
+    quarto, canal, ocupado, bloqueiosSite, externos: anteriores, hoje,
+  })));
+  return lidos.map((e) => {
+    const k = `${e.quarto}|${e.inicio}|${e.fim}`;
+    let eco;
+    if (antes.has(k)) eco = antes.get(k);
+    else if (/@pousadapraiamar/i.test(e.uid || "")) eco = true;
+    else {
+      const n = mandados(e.quarto);
+      eco = true;
+      let d = e.inicio;
+      for (let i = 0; d < e.fim && i < 800; d = somarDias(d, 1), i++) if (!n.has(d)) { eco = false; break; }
+    }
+    const { eco: _, ...resto } = e;
+    return eco ? { ...resto, eco: true } : resto;
+  });
+}

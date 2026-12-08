@@ -149,6 +149,62 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
     assert.match(g, /DTSTART;VALUE=DATE:20270220\r\nDTEND;VALUE=DATE:20270223/);
     assert.deepStrictEqual(N.lerIcal(g).map((e) => [e.inicio, e.fim]), [["2027-02-20", "2027-02-23"]]);
   });
+  await t("Booking e Expedia sincronizados: cada canal recebe o do outro, sem eco", () => {
+    const hoje = "2027-01-10";
+    const ocupado = [{ quarto: "maion", inicio: "2027-02-01", fim: "2027-02-03" }, { quarto: "maion", inicio: "2027-02-10", fim: "2027-02-12", origem: "booking" }];
+    const ext = [
+      { quarto: "maion", inicio: "2027-03-01", fim: "2027-03-04", origem: "booking", uid: "maion:b1" },
+      { quarto: "maion", inicio: "2027-04-01", fim: "2027-04-02", origem: "expedia", uid: "maion:e1" },
+      { quarto: "maion", inicio: "2027-02-01", fim: "2027-02-03", origem: "expedia", uid: "maion:e2", eco: true },
+      { quarto: "aue", inicio: "2027-03-01", fim: "2027-03-04", origem: "booking", uid: "aue:b1" },
+    ];
+    const p = (canal) => N.periodosParaCanal({ quarto: "maion", canal, ocupado, externos: ext, bloqueiosSite: [{ quarto: "maion", inicio: "2027-01-01", fim: "2027-01-05" }], hoje })
+      .map((x) => `${x.inicio}>${x.fim}`);
+    // Booking recebe: site/painel, o Expedia (não o eco) e não recebe o que veio dele
+    assert.deepStrictEqual(p("booking"), ["2027-02-01>2027-02-03", "2027-04-01>2027-04-02"]);
+    // Expedia recebe: site/painel, as reservas do Booking (do painel e lidas agora)
+    assert.deepStrictEqual(p("expedia"), ["2027-02-01>2027-02-03", "2027-02-10>2027-02-12", "2027-03-01>2027-03-04"]);
+
+    // ecos: o Booking devolve o que mandamos (inteiro, juntado ou com o nosso UID); reserva nova de verdade não é eco
+    const lidos = [
+      { quarto: "maion", inicio: "2027-02-01", fim: "2027-02-03", uid: "maion:x1" },          // eco do site
+      { quarto: "maion", inicio: "2027-04-01", fim: "2027-04-02", uid: "maion:x2" },          // eco do Expedia
+      { quarto: "maion", inicio: "2027-05-01", fim: "2027-05-03", uid: "maion:x3" },          // reserva nova
+      { quarto: "maion", inicio: "2027-02-02", fim: "2027-02-04", uid: "maion:x4" },          // cobre 1 noite livre: não é eco
+      { quarto: "maion", inicio: "2027-06-01", fim: "2027-06-02", uid: "maion:maion-20270601-20270602@pousadapraiamar" },
+    ];
+    const m = N.marcarEcos({ canal: "booking", lidos, anteriores: ext, ocupado, hoje });
+    assert.deepStrictEqual(m.map((e) => !!e.eco), [true, true, false, false, true]);
+    // classificação fica: o eco continua eco mesmo depois que a reserva de origem foi cancelada aqui
+    const m2 = N.marcarEcos({ canal: "booking", lidos: [lidos[0], lidos[2]], anteriores: m.map((e) => ({ ...e, origem: "booking" })), ocupado: [], hoje });
+    assert.deepStrictEqual(m2.map((e) => !!e.eco), [true, false]);
+    // reservas reais feitas ao mesmo tempo nos dois canais: nenhuma vira eco da outra (o painel mostra o conflito)
+    const novaB = { quarto: "hayo", inicio: "2027-07-01", fim: "2027-07-03", uid: "hayo:nb" }, novaE = { ...novaB, uid: "hayo:ne" };
+    assert.ok(!N.marcarEcos({ canal: "booking", lidos: [novaB], anteriores: [], hoje })[0].eco);
+    assert.ok(!N.marcarEcos({ canal: "expedia", lidos: [novaE], anteriores: [], hoje })[0].eco);
+  });
+  await t("Booking e Expedia: ciclo completo de uma reserva e do cancelamento", () => {
+    // simula os dois canais: cada um bloqueia o que importa de nós e exporta reservas + o que bloqueou
+    const hoje = "2027-01-10";
+    let externo = [];
+    const canal = { booking: { reservas: [], importado: [] }, expedia: { reservas: [], importado: [] } };
+    const exporta = (c) => [...canal[c].reservas, ...canal[c].importado].map((x, i) => ({ quarto: "maion", ...x, uid: `maion:${c}-${x.inicio}-${i}` }));
+    const leitura = () => {
+      const novo = [];
+      for (const c of N.CANAIS) novo.push(...N.marcarEcos({ canal: c, lidos: exporta(c), anteriores: externo, ocupado: [], hoje }).map((e) => ({ ...e, origem: c })));
+      externo = novo;
+    };
+    const canaisImportam = () => { for (const c of N.CANAIS) canal[c].importado = N.periodosParaCanal({ quarto: "maion", canal: c, externos: externo, hoje }); };
+    const reais = () => externo.filter((e) => !e.eco).map((e) => `${e.origem}:${e.inicio}`);
+    canal.booking.reservas.push({ inicio: "2027-03-01", fim: "2027-03-04" });
+    leitura(); canaisImportam(); leitura(); canaisImportam(); leitura();
+    assert.deepStrictEqual(canal.expedia.importado.map((x) => x.inicio), ["2027-03-01"]); // Expedia fechou a data
+    assert.deepStrictEqual(reais(), ["booking:2027-03-01"]);                              // o eco do Expedia não vira reserva
+    canal.booking.reservas = [];                                                           // cancelada no Booking
+    for (let i = 0; i < 3; i++) { leitura(); canaisImportam(); }
+    assert.deepStrictEqual(canal.expedia.importado, []);                                   // Expedia liberou a data
+    assert.deepStrictEqual(externo, []);
+  });
   await t("texto do aviso de reserva paga", () => {
     const p = { codigo: "PMABC234", quartoNome: "Quarto 01 · Maion", inicio: "2027-01-12", fim: "2027-01-15", noites: 3, total: 2400, pagoAgora: 1200, hospede: { nome: "Maria da Silva Souza" } };
     const a = N.avisoDoPedido(p, { valorPago: 1200 });

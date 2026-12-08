@@ -20,7 +20,7 @@ ROBO_EMAIL = "robo-pagamentos@pousada-praia-mar.firebaseapp.com"
 VAPID_PUBLICA = "BJoGWmNsL5KptlGr0ZXLE4XPCgw9uddphIaUSMMBSfymKK1je6DVVE-trZUK0ztatJU-9-I2EQ3Bsxl2z0YVBgk"
 
 # a cada minuto: expira pedidos cujo pagamento venceu (o quarto volta a ficar livre no painel)
-# e, de 15 em 15 minutos, lê os calendários do Booking
+# e lê os calendários do Booking e do Expedia (links na senha CANAIS_ICAL)
 [triggers]
 crons = ["* * * * *"]
 

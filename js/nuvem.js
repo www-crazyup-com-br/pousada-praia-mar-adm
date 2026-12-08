@@ -309,9 +309,9 @@ const Nuvem = (() => {
       if (snapPedido && snapPedido.exists) tx.update(refPedido, { ...pedido.campos, tratadoEm: firebase.firestore.FieldValue.serverTimestamp() });
     });
   }
-  // Datas do Booking lidas pelo servidor de pagamento (publico/externo), em tempo real
+  // Datas do Booking e do Expedia lidas pelo servidor de pagamento (publico/externo), em tempo real
   const ouvirExterno = (aoMudar) => fs.doc('publico/externo').onSnapshot(d => aoMudar(d.exists ? d.data() : null), () => {});
-  /* Grava uma reserva vinda do Booking. Transação, com id fixo por reserva do Booking:
+  /* Grava uma reserva vinda do Booking ou do Expedia. Transação, com id fixo por reserva do canal:
      se outro aparelho já criou, não cria de novo ("criar" só grava se não existir). */
   function gravarReservaExterna({ reserva, hospede = null, criar = false }) {
     const ref = fs.collection('reservas').doc(reserva.id);
