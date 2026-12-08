@@ -6,6 +6,7 @@ import crypto from "crypto";
 import assert from "assert";
 import { fileURLToPath } from "url";
 import * as N from "./src/nucleo.js";
+import * as Push from "./src/push.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 (async () => {
@@ -128,6 +129,44 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
     const g = N.gerarIcal("maion", "Quarto 01 · Maion", [{ inicio: "2027-02-20", fim: "2027-02-23" }]);
     assert.match(g, /DTSTART;VALUE=DATE:20270220\r\nDTEND;VALUE=DATE:20270223/);
     assert.deepStrictEqual(N.lerIcal(g).map((e) => [e.inicio, e.fim]), [["2027-02-20", "2027-02-23"]]);
+  });
+  await t("texto do aviso de reserva paga", () => {
+    const p = { codigo: "PMABC234", quartoNome: "Quarto 01 · Maion", inicio: "2027-01-12", fim: "2027-01-15", noites: 3, total: 2400, pagoAgora: 1200, hospede: { nome: "Maria da Silva Souza" } };
+    const a = N.avisoDoPedido(p, { valorPago: 1200 });
+    assert.strictEqual(a.titulo, "Nova reserva paga pelo site");
+    assert.strictEqual(a.corpo, "Maria Souza · Quarto 01 · Maion · 12/01 a 15/01 (3 noites)\nR$ 1.200,00 pagos de R$ 2.400,00");
+    assert.deepStrictEqual([a.tag, a.url], ["pedido-PMABC234", "painel.html#pedidos"]);
+    assert.match(N.avisoDoPedido(p, { valorPago: 2400 }).corpo, /\nR\$ 2\.400,00 pagos$/);
+    assert.match(N.avisoDoPedido(p, { conflito: true }).titulo, /já ocupadas/);
+    const al = N.avisoDoPedido(p, { tipo: "alerta", alerta: "Pagamento duplicado: devolva o valor." });
+    assert.deepStrictEqual([al.titulo, al.tag], ["Atenção: reserva PMABC234", "alerta-PMABC234"]);
+  });
+  await t("aviso cifrado (Web Push) e assinatura VAPID", async () => {
+    // aparelho de mentira: decifra como o navegador faria (RFC 8291)
+    const ua = crypto.createECDH("prime256v1"); ua.generateKeys();
+    const auth = crypto.randomBytes(16);
+    const msg = JSON.stringify({ titulo: "Nova reserva paga pelo site", corpo: "Maria · Maion ✓" });
+    const corpo = Buffer.from(await Push.cifrar(msg, ua.getPublicKey().toString("base64url"), auth.toString("base64url")));
+    const salt = corpo.subarray(0, 16), rs = corpo.readUInt32BE(16), idlen = corpo[20], asPub = corpo.subarray(21, 21 + idlen), cif = corpo.subarray(21 + idlen);
+    assert.deepStrictEqual([rs, idlen], [4096, 65]);
+    const hk = (s, k, info, n) => Buffer.from(crypto.hkdfSync("sha256", k, s, info, n));
+    const ikm = hk(auth, ua.computeSecret(asPub), Buffer.concat([Buffer.from("WebPush: info\0"), ua.getPublicKey(), asPub]), 32);
+    const cek = hk(salt, ikm, Buffer.from("Content-Encoding: aes128gcm\0"), 16), nonce = hk(salt, ikm, Buffer.from("Content-Encoding: nonce\0"), 12);
+    const d = crypto.createDecipheriv("aes-128-gcm", cek, nonce); d.setAuthTag(cif.subarray(-16));
+    const claro = Buffer.concat([d.update(cif.subarray(0, -16)), d.final()]);
+    assert.strictEqual(claro[claro.length - 1], 2);
+    assert.strictEqual(claro.subarray(0, -1).toString(), msg);
+    // VAPID: o JWT confere com a chave pública e aponta para o serviço de push certo
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const jp = publicKey.export({ format: "jwk" });
+    const pub = Buffer.concat([Buffer.from([4]), Buffer.from(jp.x, "base64url"), Buffer.from(jp.y, "base64url")]).toString("base64url");
+    const h = await Push.vapid("https://fcm.googleapis.com/fcm/send/abc", pub, privateKey.export({ format: "jwk" }).d, Date.parse("2026-12-07T12:00:00Z"));
+    const [, jwt, k] = h.match(/^vapid t=([^,]+), k=(.+)$/);
+    assert.strictEqual(k, pub);
+    const [c, b, s] = jwt.split(".");
+    assert.strictEqual(crypto.verify("sha256", Buffer.from(`${c}.${b}`), { key: publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(s, "base64url")), true);
+    const claims = JSON.parse(Buffer.from(b, "base64url"));
+    assert.deepStrictEqual([claims.aud, claims.exp], ["https://fcm.googleapis.com", Date.parse("2026-12-07T12:00:00Z") / 1000 + 43200]);
   });
   console.log(`\n${ok} grupos de testes passaram.`);
 })().catch((e) => { console.error("✗", e.message); process.exit(1); });

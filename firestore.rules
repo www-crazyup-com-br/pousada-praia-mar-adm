@@ -58,6 +58,20 @@ service cloud.firestore {
       allow write: if ehDono() || ehRobo();
     }
 
+    // Aparelhos que recebem avisos de reserva paga (um por aparelho, ativado no painel).
+    // O administrador ativa e desativa; o robô de pagamentos lê a lista para mandar o aviso
+    // e apaga o aparelho que desativou os avisos no navegador.
+    match /avisos_push/{id} {
+      allow read, delete: if ehDono() || ehRobo();
+      allow create, update: if ehDono()
+        && id.matches('^[a-f0-9]{40}$')
+        && request.resource.data.keys().hasOnly(['endpoint', 'p256dh', 'auth', 'aparelho', 'criadoEm'])
+        && texto(request.resource.data.endpoint, 20, 1000) && request.resource.data.endpoint.matches('^https://.+')
+        && texto(request.resource.data.p256dh, 80, 100) && texto(request.resource.data.auth, 16, 30)
+        && texto(request.resource.data.aparelho, 1, 60)
+        && request.resource.data.criadoEm == request.time;
+    }
+
     // Pedidos de reserva feitos pelo site. Qualquer visitante pode CRIAR um pedido
     // (com os campos conferidos abaixo); só o administrador lê, altera ou apaga.
     // O robô de pagamentos cria os pedidos pagos pelo Mercado Pago e marca o pagamento.

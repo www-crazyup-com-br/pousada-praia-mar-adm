@@ -22,7 +22,8 @@ Acesse pelo endereço do painel (no computador ou no celular):
 - **Check-in / Check-out**: cobrança com extras e desconto, com lançamento automático no financeiro
 - **Financeiro**: receitas, despesas e saldo do mês
 - **Relatórios**: ocupação, diária média (ADR), RevPAR, gráficos de 6 meses e exportação em CSV
-- **Configurações**: dados da pousada, quartos, acesso (usuário, e-mail e senha) e backup em planilha do Excel (.xlsx)
+- **Configurações**: dados da pousada, avisos de reserva, quartos, acesso (usuário, e-mail e senha) e backup em planilha do Excel (.xlsx)
+- **Avisos de reserva**: notificação no celular ou no computador a cada reserva paga pelo site, mesmo com o painel fechado
 
 ## Estrutura
 
@@ -36,7 +37,10 @@ js/data.js             utilitários e dados iniciais
 js/xlsx.js             geração e leitura das planilhas de backup (.xlsx)
 js/app.js              telas e regras do sistema
 firestore.rules        regras de segurança do banco de dados
+sw.js                  mostra os avisos de reserva (service worker), mesmo com o painel fechado
+manifest.webmanifest   ícone e nome do painel instalado na tela de início
 img/logo.jpg           logo da pousada
+img/icone-*.png        ícones do painel instalado (180, 192 e 512 px)
 ```
 
 ## Configuração do Firebase (feita uma única vez)
@@ -101,6 +105,20 @@ no `js/config.js` do site) e sugere quanto devolver. O valor pode ser mudado na 
 - o financeiro perde os lançamentos da reserva e fica só com a **retenção**, se houver;
 - o pedido do site vai para **Cancelados (arquivo)** e as datas ficam livres no site.
 
+### Avisos de reserva no celular
+Quando uma reserva do site é paga (ou um pagamento precisa de atenção: valor menor, duplicado, contestação),
+o servidor manda uma notificação para todos os aparelhos que ativaram os avisos.
+
+- **Ativar:** no painel, **Configurações → Avisos de reserva → Ativar avisos neste aparelho**. Vale por aparelho e por
+  navegador: cada administrador ativa no celular e no computador que usa. Chega um aviso de teste na hora.
+- **iPhone/iPad (iOS 16.4 ou mais novo):** só funciona com o painel na tela de início. No Safari: **Compartilhar →
+  Adicionar à Tela de Início**, abrir pelo ícone novo, entrar e ativar.
+- **Não chegou?** Confira se as notificações do navegador estão liberadas para o painel e se o celular não está em
+  "Não perturbe" ou economia de bateria forte.
+- Os aparelhos ficam em `avisos_push` no Firestore. O servidor apaga sozinho o aparelho que desativou os avisos.
+- Chaves: `VAPID_PUBLICA` (em `pagamentos/wrangler.toml` e em `js/app.js`, a mesma nas duas) e a senha
+  `VAPID_PRIVADA` (`npx wrangler secret put VAPID_PRIVADA`). Trocar o par obriga todos a ativar de novo.
+
 ### Configuração (uma vez), na pasta `pagamentos`
 1. Conta gratuita no Cloudflare e login neste computador: `npx wrangler login`.
 2. Mercado Pago: em https://www.mercadopago.com.br/developers, **Suas integrações → Criar aplicação** (Checkout Pro).
@@ -108,6 +126,7 @@ no `js/config.js` do site) e sugere quanto devolver. O valor pode ser mudado na 
    - `npx wrangler secret put MP_ACCESS_TOKEN` → Access Token do Mercado Pago
    - `npx wrangler secret put MP_WEBHOOK_SECRET` → assinatura secreta dos Webhooks
    - `ROBO_SENHA` → senha do usuário robô (gravada junto com a criação do usuário)
+   - `npx wrangler secret put VAPID_PRIVADA` → chave privada dos avisos de reserva (par da `VAPID_PUBLICA`)
 4. Publicar: `npm install` e `npx wrangler deploy`. O endereço fica `https://pousada-praia-mar-pagamentos.<sua-conta>.workers.dev`.
 5. Mercado Pago → sua aplicação → **Webhooks**: URL `https://pousada-praia-mar-pagamentos.<sua-conta>.workers.dev/webhook`, evento **Pagamentos**.
 6. Site: em `js/config.js`, `mercadoPago.funcaoUrl` = `https://pousada-praia-mar-pagamentos.<sua-conta>.workers.dev/criar`.

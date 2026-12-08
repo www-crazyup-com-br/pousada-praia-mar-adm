@@ -7,7 +7,9 @@
                   Devolve o link do checkout (Pix, cartões, saldo...).
    POST /webhook  o Mercado Pago avisa cada pagamento; o pagamento é
                   consultado na API (fonte da verdade), o pedido vira "pago"
-                  e as datas entram em publico/ocupacao.
+                  e as datas entram em publico/ocupacao. Os administradores
+                  recebem um aviso no celular/computador (avisos_push).
+   POST /aviso-teste  o painel pede um aviso de teste para o próprio aparelho.
    todo dia       marca como "expirado" o pedido que ficou sem pagamento
                   por mais de 24 horas (gatilho em wrangler.toml).
 
@@ -15,9 +17,11 @@
    MP_ACCESS_TOKEN    Access Token do Mercado Pago (teste ou produção)
    MP_WEBHOOK_SECRET  "Assinatura secreta" dos Webhooks do Mercado Pago
    ROBO_SENHA         senha do usuário robô de pagamentos no Firebase
+   VAPID_PRIVADA      chave privada dos avisos (par da VAPID_PUBLICA)
    ===================================================================== */
 import * as N from "./nucleo.js";
 import { Firestore } from "./firestore.js";
+import * as Push from "./push.js";
 
 const apiMP = (env) => env.MP_API || "https://api.mercadopago.com"; // MP_API só nos testes
 
@@ -159,7 +163,7 @@ async function criar(req, env) {
 
 /* Aplica um pagamento do Mercado Pago ao pedido (usado pelo aviso e pelo formulário do site):
    pago, duplicado, devolvido, conflito de datas, pedido refeito... Grava com conferência de versão. */
-async function processarPagamento(env, pg, id = String(pg.id)) {
+async function processarPagamento(env, pg, id = String(pg.id), ctx = null) {
   const codigo = String(pg.external_reference || "");
   if (!/^PM[A-Z0-9]{6}$/.test(codigo)) return "sem reserva";
 
@@ -212,6 +216,11 @@ async function processarPagamento(env, pg, id = String(pg.id)) {
       }
       if (escritas.length) await db.gravar(escritas);
       log("Pagamento processado", { codigo, id, status: mp.status, pedido: upd.status || pedido.status, recriado: recriar, duplicado: !!prox.duplicado });
+      // avisa os administradores (só depois de gravar: cada pagamento vira pago uma única vez)
+      const final = { ...pedido, ...upd }, avisos = [];
+      if (virouPago) avisos.push(N.avisoDoPedido(final, { conflito: !!upd.conflito, valorPago: mp.valor }));
+      if (upd.alerta && (upd.alerta !== pedido.alerta || pedido.alertaResolvido)) avisos.push(N.avisoDoPedido(final, { tipo: "alerta", alerta: upd.alerta }));
+      if (avisos.length) { const envio = avisarAdmins(env, db, avisos); if (ctx) ctx.waitUntil(envio); else await envio; }
       break;
     } catch (e) {
       if (e.conflito && tentativa < 4) continue;
@@ -222,7 +231,7 @@ async function processarPagamento(env, pg, id = String(pg.id)) {
 }
 
 /* ======================= POST /webhook ======================= */
-async function webhook(req, env) {
+async function webhook(req, env, ctx) {
   const url = new URL(req.url);
   const query = Object.fromEntries(url.searchParams);
   const corpo = req.method === "POST" ? await req.json().catch(() => ({})) : {};
@@ -243,7 +252,7 @@ async function webhook(req, env) {
     if (r.status === 404) return texto("pagamento não encontrado");
     if (!r.ok) throw new Error(`Mercado Pago respondeu ${r.status}`);
     const pg = await r.json();
-    const res = await processarPagamento(env, pg, id);
+    const res = await processarPagamento(env, pg, id, ctx);
     return texto(res === "sem reserva" ? "sem reserva" : "ok");
   } catch (e) {
     log("Erro ao processar aviso do Mercado Pago", { id, erro: String(e.stack || e) });
@@ -256,7 +265,7 @@ async function webhook(req, env) {
    Pix ou cartão (o cartão chega como "token": o número nunca passa por aqui). O valor é
    SEMPRE o do pedido gravado pelo /criar, nunca o que o navegador mandou. */
 const METODOS_CARTAO = /^[a-z_]{2,30}$/;
-async function pagar(req, env) {
+async function pagar(req, env, ctx) {
   const h = cors(req, env);
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
   if (req.method !== "POST") return json({ erro: "Use POST." }, 405, h);
@@ -306,7 +315,7 @@ async function pagar(req, env) {
       log("Mercado Pago recusou o pagamento do formulário", { codigo, status: r.status, resposta: pg });
       throw N.erro(r.status === 400 ? "Algum dado do pagamento foi recusado. Confira e tente de novo." : "Não foi possível processar o pagamento agora. Tente de novo em instantes.", 502);
     }
-    await processarPagamento(env, pg).catch((e) => log("Pagamento criado, gravação fica para o aviso", { codigo, erro: String(e) }));
+    await processarPagamento(env, pg, String(pg.id), ctx).catch((e) => log("Pagamento criado, gravação fica para o aviso", { codigo, erro: String(e) }));
     const tx = pg.point_of_interaction?.transaction_data || {};
     return json({
       ok: true, id: pg.id, status: pg.status, detalhe: pg.status_detail,
@@ -333,6 +342,63 @@ async function situacao(req, env) {
   return json({ situacao: pago ? "pago" : p.status, pagamento: p.mp?.status || null }, 200, { ...h, "Cache-Control": "no-store" });
 }
 
+/* ======================= avisos para os administradores =======================
+   Manda a mensagem para todos os aparelhos em avisos_push. Nunca lança erro: um aviso
+   que falha não pode atrapalhar o pagamento. Aparelho que desativou os avisos (404/410)
+   é apagado da lista. */
+async function avisarAdmins(env, db, mensagens) {
+  try {
+    if (!env.VAPID_PUBLICA || !env.VAPID_PRIVADA) return;
+    const aparelhos = (await db.listar("avisos_push")).map((d) => ({ ...d.dados, id: d.nome.split("/").pop() }));
+    await Promise.all(aparelhos.map(async (a) => {
+      for (const m of mensagens) {
+        const status = await Push.enviar(env, a, m).catch((e) => (log("Aviso não enviado", { aparelho: a.id, erro: String(e) }), 0));
+        if (status === 404 || status === 410) { await db.apagar(`avisos_push/${a.id}`).catch(() => {}); return; }
+        if (status && status >= 300) log("Serviço de push recusou o aviso", { aparelho: a.id, status });
+      }
+    }));
+  } catch (e) {
+    log("Erro ao avisar os administradores", { erro: String(e.stack || e) });
+  }
+}
+
+/* login do painel (Firebase) conferido no Google: tem que ser o dono gravado em sistema/acesso */
+async function exigirDono(req, env, db) {
+  const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!token) throw N.erro("Acesso negado.", 401);
+  const r = await fetch(`${env.IDENTITY_URL || "https://identitytoolkit.googleapis.com/v1"}/accounts:lookup?key=${env.FIREBASE_API_KEY}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idToken: token }), signal: AbortSignal.timeout(10000),
+  });
+  const quem = await r.json().catch(() => ({}));
+  const uid = quem.users?.[0]?.localId;
+  if (!r.ok || !uid) throw N.erro("Sua sessão expirou. Entre de novo no painel.", 401);
+  const acesso = await db.ler("sistema/acesso");
+  if (!acesso || acesso.dados.dono !== uid) throw N.erro("Acesso negado.", 403);
+}
+
+/* POST /aviso-teste { id }: o painel pede um aviso de teste para o aparelho que acabou de ativar */
+async function avisoTeste(req, env) {
+  const h = cors(req, env);
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
+  if (req.method !== "POST") return json({ erro: "Use POST." }, 405, h);
+  try {
+    const db = new Firestore(env);
+    await exigirDono(req, env, db);
+    if (!env.VAPID_PUBLICA || !env.VAPID_PRIVADA) throw N.erro("Os avisos ainda não foram configurados no servidor.", 503);
+    const id = String((await req.json().catch(() => ({}))).id || "");
+    if (!/^[a-f0-9]{40}$/.test(id)) throw N.erro("Aparelho inválido.");
+    const doc = await db.ler(`avisos_push/${id}`);
+    if (!doc) throw N.erro("Este aparelho não está na lista de avisos. Ative de novo.", 404);
+    const status = await Push.enviar(env, doc.dados, { titulo: "Avisos ativados", corpo: "Este aparelho vai receber um aviso a cada reserva paga pelo site.", tag: "teste", url: "painel.html#pedidos" });
+    if (status === 404 || status === 410) { await db.apagar(`avisos_push/${id}`); throw N.erro("O navegador cancelou os avisos deste aparelho. Ative de novo.", 410); }
+    if (status >= 300) throw N.erro(`O serviço de avisos do navegador recusou (código ${status}).`, 502);
+    return json({ ok: true }, 200, h);
+  } catch (e) {
+    if (!e.status) log("Erro no aviso de teste", { erro: String(e.stack || e) });
+    return json({ erro: e.status ? e.message : "Erro inesperado ao enviar o aviso de teste." }, e.status || 500, h);
+  }
+}
+
 /* ======================= POST /estornar (painel ADM) =======================
    Cancela a reserva devolvendo o valor (total ou parcial) pelo Mercado Pago.
    Só aceita a conta do administrador: o login do painel (Firebase) é conferido
@@ -343,17 +409,8 @@ async function estornar(req, env) {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
   if (req.method !== "POST") return json({ erro: "Use POST." }, 405, h);
   try {
-    const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    if (!token) throw N.erro("Acesso negado.", 401);
-    const r = await fetch(`${env.IDENTITY_URL || "https://identitytoolkit.googleapis.com/v1"}/accounts:lookup?key=${env.FIREBASE_API_KEY}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idToken: token }), signal: AbortSignal.timeout(10000),
-    });
-    const quem = await r.json().catch(() => ({}));
-    const uid = quem.users?.[0]?.localId;
-    if (!r.ok || !uid) throw N.erro("Sua sessão expirou. Entre de novo no painel.", 401);
     const db = new Firestore(env);
-    const acesso = await db.ler("sistema/acesso");
-    if (!acesso || acesso.dados.dono !== uid) throw N.erro("Acesso negado.", 403);
+    await exigirDono(req, env, db);
 
     const corpo = await req.json().catch(() => ({}));
     const codigo = String(corpo.codigo || ""), chave = String(corpo.chave || "").slice(0, 64);
@@ -481,12 +538,13 @@ async function expirar(env) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const { pathname } = new URL(req.url);
     if (pathname === "/criar") return criar(req, env);
-    if (pathname === "/webhook") return webhook(req, env);
+    if (pathname === "/webhook") return webhook(req, env, ctx);
     if (pathname === "/estornar") return estornar(req, env);
-    if (pathname === "/pagar") return pagar(req, env);
+    if (pathname === "/aviso-teste") return avisoTeste(req, env);
+    if (pathname === "/pagar") return pagar(req, env, ctx);
     if (pathname === "/situacao") return situacao(req, env);
     const ical = pathname.match(/^\/ical\/([a-z]+)\.ics$/);
     if (ical) return icalDoQuarto(req, env, ical[1]);

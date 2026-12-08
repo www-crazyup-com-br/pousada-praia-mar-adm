@@ -75,6 +75,18 @@ export class Firestore {
     return (Array.isArray(j) ? j : []).filter((x) => x.document).map((x) => docJS(x.document));
   }
 
+  /* todos os documentos de uma coleção pequena (até 300) */
+  async listar(colecao) {
+    const { ok, status, j } = await this.api(`/${colecao}?pageSize=300`);
+    if (!ok) throw new Error(`Firestore (listar ${colecao}): ${j.error?.message || status}`);
+    return (j.documents || []).map(docJS);
+  }
+
+  async apagar(caminho) {
+    const { ok, status, j } = await this.api(`/${caminho}`, { method: "DELETE" });
+    if (!ok && status !== 404) throw new Error(`Firestore (apagar ${caminho}): ${j.error?.message || status}`);
+  }
+
   /* grava. Cada item: { caminho, dados, campos?, agora?, condicao? }
      campos  = só esses campos (update parcial); sem ele, substitui o documento
      agora   = campos que recebem a hora do servidor

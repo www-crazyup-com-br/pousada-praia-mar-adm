@@ -319,6 +319,25 @@ export function pedidoDoPagamento(pg, codigo) {
   };
 }
 
+/* ---------------- avisos no celular dos administradores ----------------
+   Texto da notificação quando uma reserva do site é paga ou precisa de atenção. */
+const dataCurta = (iso) => { const [, m, d] = String(iso || "").split("-"); return d && m ? `${d}/${m}` : String(iso || ""); };
+const reais = (v) => "R$ " + (Number(v) || 0).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+export function avisoDoPedido(pedido, { tipo = "pago", conflito = false, alerta = "", valorPago } = {}) {
+  const p = pedido || {};
+  const partes = String(p.hospede?.nome || "").trim().split(/\s+/).filter(Boolean);
+  const nome = (partes.length > 1 ? `${partes[0]} ${partes[partes.length - 1]}` : partes[0]) || p.codigo; // primeiro e último nome
+  const noites = Number(p.noites) || 0;
+  const estadia = `${p.quartoNome || p.quarto} · ${dataCurta(p.inicio)} a ${dataCurta(p.fim)}${noites ? ` (${noites} noite${noites > 1 ? "s" : ""})` : ""}`;
+  const base = { tag: `pedido-${p.codigo}`, url: "painel.html#pedidos" };
+  if (tipo === "alerta") return { ...base, tag: `alerta-${p.codigo}`, titulo: `Atenção: reserva ${p.codigo}`, corpo: `${nome} · ${estadia}\n${String(alerta).slice(0, 160)}` };
+  const pago = Number(valorPago ?? p.mp?.valor ?? p.pagoAgora) || 0, total = Number(p.total) || 0;
+  const valor = total && pago < total - 0.009 ? `${reais(pago)} pagos de ${reais(total)}` : `${reais(pago || total)} pagos`;
+  return conflito
+    ? { ...base, titulo: "Reserva paga com datas já ocupadas!", corpo: `${nome} · ${estadia}\n${valor}. Confira no painel e fale com o hóspede.` }
+    : { ...base, titulo: "Nova reserva paga pelo site", corpo: `${nome} · ${estadia}\n${valor}` };
+}
+
 
 /* ---------------- calendários (iCal) do Booking e de outros canais ----------------
    lerIcal: eventos de um .ics (só datas; o Booking não manda nome de hóspede)

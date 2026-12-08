@@ -8,13 +8,16 @@ workers_dev = true
 [vars]
 # SITE_URL: de onde o servidor lê o js/config.js (preços) — o site na Vercel
 SITE_URL = "https://pousadapraiamarcaraiva.com.br/"
-# endereços do site que podem pedir pagamento, e para onde o hóspede volta
-ORIGENS = "https://pousadapraiamarcaraiva.com.br,https://www.pousadapraiamarcaraiva.com.br,http://localhost:8765,http://127.0.0.1:8765"
+# endereços que podem chamar o servidor (o site e o painel ADM), e para onde o hóspede volta
+ORIGENS = "https://pousadapraiamarcaraiva.com.br,https://www.pousadapraiamarcaraiva.com.br,https://adm.pousadapraiamarcaraiva.com.br,http://localhost:8765,http://127.0.0.1:8765"
 RETORNOS = "https://pousadapraiamarcaraiva.com.br/,https://www.pousadapraiamarcaraiva.com.br/,http://localhost:8765/pousada-praia-mar/,http://127.0.0.1:8765/pousada-praia-mar/"
 # Firebase (identificadores públicos, os mesmos de js/firebase-config.js)
 FIREBASE_PROJETO = "pousada-praia-mar"
 FIREBASE_API_KEY = "AIzaSyCod01eGg8mCwVEk4jWBYr-IWWO1E3mBOg"
 ROBO_EMAIL = "robo-pagamentos@pousada-praia-mar.firebaseapp.com"
+# avisos no celular dos administradores: chave pública (a mesma do painel, js/app.js).
+# A privada é a senha VAPID_PRIVADA. Trocar o par obriga todos a ativar os avisos de novo.
+VAPID_PUBLICA = "BJoGWmNsL5KptlGr0ZXLE4XPCgw9uddphIaUSMMBSfymKK1je6DVVE-trZUK0ztatJU-9-I2EQ3Bsxl2z0YVBgk"
 
 # todo dia às 4h (horário de Brasília): expira pedidos sem pagamento
 # a cada 15 minutos: lê os calendários do Booking

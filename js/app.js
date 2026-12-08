@@ -77,6 +77,7 @@
     right: '<path d="m9 18 6-6-6-6"/>',
     history: '<path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/>',
     lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
     home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/>',
     trendUp: '<polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>',
     trendDown: '<polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/>',
@@ -1468,6 +1469,109 @@
     </div>`;
   }
 
+  /* ===== AVISOS NO CELULAR / COMPUTADOR (notificações) =====
+     Cada administrador ativa uma vez em cada aparelho: o navegador dá um endereço de avisos,
+     gravado em avisos_push. O servidor de pagamento manda um aviso a cada reserva paga pelo
+     site (e quando um pagamento precisa de atenção), mesmo com o painel fechado.
+     A chave pública abaixo é a mesma VAPID_PUBLICA do pagamentos/wrangler.toml. */
+  const VAPID_PUBLICA = 'BJoGWmNsL5KptlGr0ZXLE4XPCgw9uddphIaUSMMBSfymKK1je6DVVE-trZUK0ztatJU-9-I2EQ3Bsxl2z0YVBgk';
+  const Avisos = (() => {
+    const suporta = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const instalado = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    let estado = 'carregando', reg = null, ocupado = false;
+    const bytes = b64 => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4)), c => c.charCodeAt(0));
+    const idDe = async endpoint => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint)))]
+      .map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+    const mesmaChave = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    function nomeAparelho() {
+      const u = navigator.userAgent;
+      const so = /Android/.test(u) ? 'Android' : /iPad/.test(u) ? 'iPad' : ios ? 'iPhone' : /Windows/.test(u) ? 'Windows' : /Mac/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : 'Aparelho';
+      const nav = /Edg\//.test(u) ? 'Edge' : /SamsungBrowser/.test(u) ? 'Samsung Internet' : /Firefox\//.test(u) ? 'Firefox' : /Chrome\//.test(u) ? 'Chrome' : /Safari\//.test(u) ? 'Safari' : 'navegador';
+      return so + ' · ' + nav;
+    }
+    const mudar = novo => { estado = novo; const el = document.getElementById('card-avisos'); if (el) el.innerHTML = cartao(); };
+
+    async function verificar() {
+      if (!suporta) return mudar(ios && !instalado ? 'ios-instalar' : 'sem-suporte');
+      try {
+        reg = await navigator.serviceWorker.register('sw.js');
+        const sub = await reg.pushManager.getSubscription();
+        if (Notification.permission === 'denied') return mudar('bloqueado');
+        if (sub && Notification.permission === 'granted' && await Nuvem.aparelhoAvisoExiste(await idDe(sub.endpoint)).catch(() => true)) return mudar('ligado');
+        mudar('desligado');
+      } catch (e) { console.warn('Avisos', e); mudar('sem-suporte'); }
+    }
+
+    async function ativar() {
+      if (ocupado) return;
+      ocupado = true;
+      try {
+        const permissao = await Notification.requestPermission(); // primeiro passo: o navegador exige o toque do usuário
+        if (permissao !== 'granted') { mudar(permissao === 'denied' ? 'bloqueado' : 'desligado'); return toast('Os avisos não foram permitidos neste aparelho.', 'warn'); }
+        reg = reg || await navigator.serviceWorker.register('sw.js');
+        await navigator.serviceWorker.ready;
+        const chave = bytes(VAPID_PUBLICA);
+        let sub = await reg.pushManager.getSubscription();
+        const atual = sub?.options?.applicationServerKey;
+        if (sub && atual && !mesmaChave(new Uint8Array(atual), chave)) { await sub.unsubscribe(); sub = null; } // chave do servidor mudou
+        sub = sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chave });
+        const j = sub.toJSON(), id = await idDe(j.endpoint);
+        await Nuvem.salvarAparelhoAviso(id, { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, aparelho: nomeAparelho() });
+        mudar('ligado');
+        await testar(id);
+      } catch (e) {
+        console.warn('Avisos', e);
+        toast('Não foi possível ativar os avisos: ' + (e.code ? Nuvem.mensagemErro(e) : e.message || e), 'error');
+        verificar();
+      } finally { ocupado = false; }
+    }
+
+    async function testar(id) {
+      try {
+        if (!id) { const sub = await reg?.pushManager.getSubscription(); if (!sub) return mudar('desligado'); id = await idDe(sub.endpoint); }
+        const url = String(window.PM_CONFIG?.mercadoPago?.funcaoUrl || '').replace(/\/criar$/, '/aviso-teste');
+        if (!url) throw new Error('o servidor de pagamento não está configurado no site.');
+        const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + await Nuvem.tokenAdmin() },
+          body: JSON.stringify({ id }), signal: AbortSignal.timeout(20000) });
+        const j = await r.json().catch(() => ({}));
+        if (r.status === 404 || r.status === 410) mudar('desligado');
+        if (!r.ok) throw new Error(j.erro || 'o servidor não respondeu.');
+        toast('Aviso de teste enviado. Ele aparece em alguns segundos.');
+      } catch (e) {
+        toast('Aviso de teste: ' + (e.name === 'TimeoutError' ? 'o servidor demorou para responder.' : e.message), 'warn');
+      }
+    }
+
+    async function desativar() {
+      try {
+        const sub = await reg?.pushManager.getSubscription();
+        if (sub) { await Nuvem.apagarAparelhoAviso(await idDe(sub.endpoint)); await sub.unsubscribe(); }
+        mudar('desligado');
+        toast('Avisos desativados neste aparelho.');
+      } catch (e) { toast('Não foi possível desativar: ' + Nuvem.mensagemErro(e), 'error'); }
+    }
+
+    function cartao() {
+      const corpo = {
+        carregando: '<p class="muted" style="margin:0">Verificando este aparelho…</p>',
+        ligado: `<p style="margin:0 0 12px"><span class="badge green">${icon('check')} Ativados neste aparelho</span></p>
+          <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn ghost" data-action="avisos-testar">${icon('bell')} Enviar aviso de teste</button>
+          <button class="btn soft-red" data-action="avisos-desativar">${icon('ban')} Desativar neste aparelho</button></div>`,
+        desligado: `<button class="btn primary" data-action="avisos-ativar">${icon('bell')} Ativar avisos neste aparelho</button>`,
+        bloqueado: `<p style="margin:0 0 8px"><span class="badge red">${icon('ban')} Bloqueados neste navegador</span></p>
+          <p class="muted" style="margin:0">Para liberar: toque no cadeado ao lado do endereço do painel → <b>Permissões</b> ou <b>Notificações</b> → <b>Permitir</b>. Depois recarregue a página e toque em Ativar.</p>`,
+        'ios-instalar': `<p style="margin:0 0 8px"><span class="badge orange">${icon('alert')} Falta instalar o painel</span></p>
+          <p class="muted" style="margin:0">No iPhone e no iPad os avisos só funcionam com o painel na tela de início: no <b>Safari</b>, toque em <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>. Depois abra o painel pelo ícone novo, entre e ative aqui.</p>`,
+        'sem-suporte': '<p class="muted" style="margin:0">Este navegador não recebe avisos. Use o Chrome, Edge, Firefox ou Safari atualizado.</p>',
+      }[estado];
+      return `<div class="card-head"><h2>${icon('bell')} Avisos de reserva</h2><span class="muted" style="font-size:12px">Vale só para este aparelho</span></div>
+        <p class="muted" style="margin-top:0">Receba um aviso no celular ou no computador a cada <b>reserva paga pelo site</b>, mesmo com o painel fechado. Cada administrador ativa uma vez em cada aparelho que usa.</p>
+        ${corpo}`;
+    }
+    return { verificar, ativar, testar, desativar, cartao };
+  })();
+
   /* ===== CONFIGURAÇÕES ===== */
   function pgConfig() {
     const c = db.config;
@@ -1498,6 +1602,8 @@
         </form>
       </section>
     </div>
+
+    <section class="card" id="card-avisos">${Avisos.cartao()}</section>
 
     <section class="card">
       <div class="card-head"><h2>${icon('bed')} Quartos</h2><span class="muted">${Tarifas.doSite ? 'Edite o tipo. Nome, capacidade e diária por pessoa vêm do site' : 'Edite nome, tipo, capacidade e diária por pessoa'}</span></div>
@@ -1582,6 +1688,9 @@
   const ACTIONS = {
     'logout': () => confirmar('Deseja sair do sistema?', () => sairPara('saiu'), { titulo: 'Sair', botao: 'Sair' }),
     'go-checkin': () => (location.hash = 'checkin'),
+    'avisos-ativar': () => Avisos.ativar(),
+    'avisos-testar': () => Avisos.testar(),
+    'avisos-desativar': () => Avisos.desativar(),
     'room-status': d => formStatusQuarto(d.id),
     'room-set': d => alterarStatusQuarto(d.id, d.status),
     'checkin': d => fazerCheckin(d.id),
@@ -1977,6 +2086,7 @@
       ordenarQuartos();
 
       render();
+      Avisos.verificar();
       Nuvem.aoMudarStatus(statusSync);
       Nuvem.ouvir((colecao, valor) => {
         if (colecao === 'config') db.config = valor; else db[colecao] = valor;

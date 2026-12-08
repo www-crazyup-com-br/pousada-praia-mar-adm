@@ -325,11 +325,20 @@ const Nuvem = (() => {
       return true;
     });
   }
+  /* ---------- avisos no celular/computador (avisos_push): um documento por aparelho ----------
+     Guarda o endereço que o navegador deu para receber avisos; o servidor de pagamento lê
+     esta lista quando uma reserva é paga. */
+  const salvarAparelhoAviso = (id, dados) =>
+    fs.doc('avisos_push/' + id).set({ ...dados, criadoEm: firebase.firestore.FieldValue.serverTimestamp() });
+  const apagarAparelhoAviso = id => fs.doc('avisos_push/' + id).delete();
+  const aparelhoAvisoExiste = id => fs.doc('avisos_push/' + id).get().then(d => d.exists);
+
   // Comprovante de login do administrador, para o servidor de pagamento conferir quem pede a devolução
   const tokenAdmin = () => (auth && auth.currentUser ? auth.currentUser.getIdToken() : Promise.reject(new Error('Sua sessão expirou. Entre de novo.')));
 
   return {
     ouvirPedidos, marcarPedido, apagarPedido, publicarOcupacao, aprovarPedidoNaNuvem, cancelarReservaNaNuvem, tokenAdmin, ouvirExterno, gravarReservaExterna,
+    salvarAparelhoAviso, apagarAparelhoAviso, aparelhoAvisoExiste,
     configurado, iniciar, mensagemErro, validarUsuario, validarSenha, forcaSenha, mascararEmail, pareceEmail, normUsuario,
     usuarioAtual, ehDono, sistemaCriado, entrar, criarAdministrador, enviarRecuperacao, sair, dadosUsuario, alterarAcesso,
     marcarAtividade, sessaoExpirada, carregarDados, salvar, ouvir, aoMudarStatus, emulador,
