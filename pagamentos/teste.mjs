@@ -149,6 +149,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
     assert.match(g, /DTSTART;VALUE=DATE:20270220\r\nDTEND;VALUE=DATE:20270223/);
     assert.deepStrictEqual(N.lerIcal(g).map((e) => [e.inicio, e.fim]), [["2027-02-20", "2027-02-23"]]);
   });
+  await t("calendário do canal: só reserva conta (Expedia 'Unavailable' e blocos longos do Booking não)", () => {
+    const hoje = "2026-12-11";
+    const ev = (inicio, fim, resumo) => ({ inicio, fim, resumo, uid: inicio });
+    assert.ok(N.eventoDoCanalConta("expedia", ev("2027-01-01", "2027-01-06", "Reserved on Expedia"), hoje));
+    assert.ok(!N.eventoDoCanalConta("expedia", ev("2027-01-11", "2027-01-12", "Unavailable on Expedia"), hoje));
+    assert.ok(N.eventoDoCanalConta("booking", ev("2027-02-17", "2027-02-22", "CLOSED - Not available"), hoje));
+    assert.ok(!N.eventoDoCanalConta("booking", ev("2027-12-01", "2028-02-12", "CLOSED - Not available"), hoje));
+    assert.ok(!N.eventoDoCanalConta("booking", ev("2028-04-01", "2028-04-03", "CLOSED - Not available"), hoje));
+    assert.ok(N.eventoDoCanalConta("booking", ev("2027-11-20", "2027-12-20", "CLOSED - Not available"), hoje)); // 30 noites ainda conta
+  });
   await t("Booking e Expedia sincronizados: cada canal recebe o do outro, sem eco", () => {
     const hoje = "2027-01-10";
     const ocupado = [{ quarto: "maion", inicio: "2027-02-01", fim: "2027-02-03" }, { quarto: "maion", inicio: "2027-02-10", fim: "2027-02-12", origem: "booking" }];

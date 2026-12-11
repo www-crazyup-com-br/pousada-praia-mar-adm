@@ -568,7 +568,7 @@ async function importarCanais(env) {
 
   // todos os calendários ao mesmo tempo
   const leituras = await Promise.all(canais.flatMap((canal) => Object.entries(mapa[canal]).map(async ([quarto, url]) => {
-    try { return { canal, quarto, ok: true, evs: (await lerCalendario(url)).filter((e) => e.fim > hoje) }; }
+    try { return { canal, quarto, ok: true, evs: (await lerCalendario(url)).filter((e) => e.fim > hoje && N.eventoDoCanalConta(canal, e, hoje)) }; }
     catch (e) { return { canal, quarto, ok: false, erro: String(e.message || e).slice(0, 120) }; }
   })));
 

@@ -436,6 +436,21 @@ export function periodosParaCanal({ quarto, canal, ocupado = [], pagos = [], blo
   return out.sort((a, b) => a.inicio.localeCompare(b.inicio) || a.fim.localeCompare(b.fim));
 }
 
+/* Quais eventos lidos de um canal contam como ocupação (reserva).
+   Expedia: o calendário dele marca "Reserved on Expedia" (reserva) e "Unavailable on Expedia"
+   (data só fechada: o que importou de nós, inventário 0, datas sem tarifa, passado). Data
+   fechada não é reserva e não entra. Booking: tudo vem como "CLOSED - Not available", seja
+   reserva ou data fechada; blocos de mais de 30 noites, ou que começam a mais de um ano,
+   são períodos sem tarifa/fechados (o Booking não aceita reserva assim) e não entram. */
+export const MAX_NOITES_CANAL = 30;
+export function eventoDoCanalConta(canal, ev, hoje) {
+  if (!ev || !ev.inicio || !ev.fim) return false;
+  if (canal === "expedia") return !/unavailable|indispon[ií]vel|not available/i.test(ev.resumo || "");
+  if (noitesEntre(ev.inicio, ev.fim) > MAX_NOITES_CANAL) return false;
+  if (ev.inicio > somarDias(hoje, 365)) return false;
+  return true;
+}
+
 /* Classifica os eventos lidos de um canal (eco ou não).
    lidos: [{ quarto, inicio, fim, uid, resumo }] de um canal
    anteriores: o que estava gravado em publico/externo antes desta leitura
