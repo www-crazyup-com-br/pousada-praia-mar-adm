@@ -12,7 +12,7 @@ self.addEventListener('push', e => {
   try { m = e.data ? e.data.json() : {}; } catch (err) { m = { corpo: e.data ? e.data.text() : '' }; }
   e.waitUntil(self.registration.showNotification(m.titulo || 'Pousada Praia Mar', {
     body: m.corpo || 'Novidade nas reservas.',
-    icon: 'img/icone-192.png',
+    icon: 'img/icone-192.png?v=20261218',
     tag: m.tag || undefined,
     renotify: !!m.tag,
     data: { url: m.url || 'painel.html' },
