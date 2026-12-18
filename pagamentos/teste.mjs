@@ -48,9 +48,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
   });
   await t("quarto ocupado", () => {
     const p = ped({ inicio: "2026-12-10", fim: "2026-12-12" });
-    assert.strictEqual(N.quartoLivre(C, p, []), true);
-    assert.strictEqual(N.quartoLivre(C, p, [{ quarto: "maion", inicio: "2026-12-11", fim: "2026-12-13" }]), false);
-    assert.strictEqual(N.quartoLivre(C, p, [{ quarto: "maion", inicio: "2026-12-12", fim: "2026-12-14" }]), true); // sai no dia em que o outro entra
+    const L = { ...C, bloqueios: [] }; // sem os bloqueios reais do site (reforma etc.), que mudam com o tempo
+    assert.strictEqual(N.quartoLivre(L, p, []), true);
+    assert.strictEqual(N.quartoLivre(L, p, [{ quarto: "maion", inicio: "2026-12-11", fim: "2026-12-13" }]), false);
+    assert.strictEqual(N.quartoLivre({ ...C, bloqueios: [{ quarto: "maion", inicio: "2026-12-08", fim: "2029-01-01" }] }, p, []), false); // fechado no config.js
+    assert.strictEqual(N.quartoLivre(L, p, [{ quarto: "maion", inicio: "2026-12-12", fim: "2026-12-14" }]), true); // sai no dia em que o outro entra
   });
   await t("cobrança do Mercado Pago", () => {
     const p = ped({ inicio: "2026-12-10", fim: "2026-12-12" });
