@@ -107,6 +107,7 @@ async function criar(req, env) {
 
     const { ocupadas, andamento } = await datasOcupadas(db, p.codigo);
     if (!N.quartoLivre(C, p, ocupadas)) throw N.erro("Esse quarto acabou de ser reservado nessas datas. Volte e escolha outro.", 409);
+    N.conferirMinimo(C, p, ocupadas); // só as reservas certas contam: um pagamento em andamento não cria sobra
     if (!N.quartoLivre(C, p, [...ocupadas, ...andamento])) {
       throw N.erro("Outra pessoa está pagando este quarto nessas datas agora. Tente de novo daqui a pouco ou escolha outro quarto.", 409);
     }

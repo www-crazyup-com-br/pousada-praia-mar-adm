@@ -40,7 +40,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
     assert.deepStrictEqual([i.total, i.agora, i.restante], [500, 500, 0]);
   });
   await t("validações", () => {
-    assert.throws(() => ped({ inicio: "2027-02-05", fim: "2027-02-07" }), /mínima é de 3/);
+    assert.throws(() => N.validarPedido({ ...C, venderSobras: false }, { codigo: "PMABC234", quarto: "maion", adultos: 2, extras: [], hospede: hosp, inicio: "2027-02-05", fim: "2027-02-07" }, "2026-11-17"), /mínima é de 3/);
     assert.throws(() => ped({ inicio: "2026-11-10", fim: "2026-11-12" }), /já passou/);
     assert.throws(() => ped({ quarto: "hahau", inicio: "2026-12-10", fim: "2026-12-12", adultos: 3 }), /acomoda até 2/);
     assert.throws(() => ped({ inicio: "2026-12-10", fim: "2026-12-12", hospede: { ...hosp, email: "x" } }), /E-mail/);
@@ -53,6 +53,19 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
     assert.strictEqual(N.quartoLivre(L, p, [{ quarto: "maion", inicio: "2026-12-11", fim: "2026-12-13" }]), false);
     assert.strictEqual(N.quartoLivre({ ...C, bloqueios: [{ quarto: "maion", inicio: "2026-12-08", fim: "2029-01-01" }] }, p, []), false); // fechado no config.js
     assert.strictEqual(N.quartoLivre(L, p, [{ quarto: "maion", inicio: "2026-12-12", fim: "2026-12-14" }]), true); // sai no dia em que o outro entra
+  });
+  await t("noites que sobram entre duas reservas", () => {
+    const L = { ...C, bloqueios: [], venderSobras: true }, hoje = "2026-12-22";
+    const oc = [{ quarto: "hahau", inicio: "2026-12-27", fim: "2026-12-31" }, { quarto: "hahau", inicio: "2027-01-02", fim: "2027-01-07" }];
+    const min = (inicio, fim, cfg = L, ocup = oc, h = hoje) => N.minimoDoQuarto(cfg, { quarto: "hahau", inicio, fim }, ocup, h).min;
+    assert.strictEqual(min("2026-12-31", "2027-01-02"), 2);                       // a sobra inteira pode
+    assert.strictEqual(min("2026-12-31", "2027-01-01"), 2);                       // metade dela não
+    assert.strictEqual(min("2027-01-01", "2027-01-02", L, oc, "2027-01-01"), 1);  // a noite de ontem já passou
+    assert.strictEqual(min("2026-12-31", "2027-01-02", L, oc.slice(0, 1)), 3);    // livre depois: vale o mínimo
+    assert.strictEqual(min("2026-12-31", "2027-01-02", { ...L, venderSobras: false }), 3);
+    N.conferirMinimo(L, { quarto: "hahau", inicio: "2026-12-31", fim: "2027-01-02" }, oc, hoje);
+    assert.throws(() => N.conferirMinimo(L, { quarto: "hahau", inicio: "2026-12-31", fim: "2027-01-01" }, oc, hoje), /neste quarto é de 2/);
+    assert.throws(() => N.conferirMinimo(L, { quarto: "hahau", inicio: "2027-02-05", fim: "2027-02-07" }, oc, hoje), /neste quarto é de 3/);
   });
   await t("cobrança do Mercado Pago", () => {
     const p = ped({ inicio: "2026-12-10", fim: "2026-12-12" });

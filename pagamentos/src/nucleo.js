@@ -116,7 +116,7 @@ export function validarPedido(C, b, hoje = hojeBR()) {
   if (!quarto) throw erro("Quarto não encontrado.");
   if (p.adultos + p.criancas > quarto.capacidade) throw erro(`${quarto.nome} acomoda até ${quarto.capacidade} pessoas.`);
   const { min, motivo } = minimoNoites(C, p.inicio, p.fim);
-  if (n < min) throw erro(`Nesse período${motivo ? ` (${motivo})` : ""} a estadia mínima é de ${min} noites.`);
+  if (n < min && !C.venderSobras) throw erro(`Nesse período${motivo ? ` (${motivo})` : ""} a estadia mínima é de ${min} noites.`);
   const h = p.hospede;
   if (h.nome.length < 3) throw erro("Informe o nome completo.");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(h.email)) throw erro("E-mail inválido.");
@@ -126,14 +126,32 @@ export function validarPedido(C, b, hoje = hojeBR()) {
 
 /* Quantas unidades do quarto estão ocupadas em cada noite (bloqueios do site,
    datas publicadas pelo painel e pedidos já pagos). */
+function noiteLivre(C, idQuarto, ocupadas) {
+  const quarto = C.quartos.find((q) => q.id === idQuarto);
+  const lista = [...(C.bloqueios || []), ...ocupadas].filter((o) => o && o.quarto === idQuarto);
+  return (d) => lista.filter((o) => o.inicio <= d && d < o.fim).length < (quarto.unidades || 1);
+}
 export function quartoLivre(C, p, ocupadas) {
-  const quarto = C.quartos.find((q) => q.id === p.quarto);
-  const lista = [...(C.bloqueios || []), ...ocupadas].filter((o) => o && o.quarto === p.quarto);
-  for (let d = p.inicio; d < p.fim; d = somarDias(d, 1)) {
-    const usadas = lista.filter((o) => o.inicio <= d && d < o.fim).length;
-    if (usadas >= (quarto.unidades || 1)) return false;
-  }
+  const livre = noiteLivre(C, p.quarto, ocupadas);
+  for (let d = p.inicio; d < p.fim; d = somarDias(d, 1)) if (!livre(d)) return false;
   return true;
+}
+
+/* Estadia mínima daquele quarto naquelas datas. Com C.venderSobras ligado, se o quarto está
+   livre por menos noites seguidas do que o mínimo (sobra entre duas reservas), o mínimo passa
+   a ser a sobra inteira. O site usa a mesma conta (roomMin, em booking.js). */
+export function minimoDoQuarto(C, p, ocupadas, hoje = hojeBR()) {
+  const { min, motivo } = minimoNoites(C, p.inicio, p.fim);
+  if (!C.venderSobras || noitesEntre(p.inicio, p.fim) >= min) return { min, motivo };
+  const livre = noiteLivre(C, p.quarto, ocupadas);
+  let a = p.inicio, b = p.fim;
+  while (a > hoje && noitesEntre(a, b) < min && livre(somarDias(a, -1))) a = somarDias(a, -1);
+  while (noitesEntre(a, b) < min && livre(b)) b = somarDias(b, 1);
+  return { min: Math.min(min, noitesEntre(a, b)), motivo };
+}
+export function conferirMinimo(C, p, ocupadas, hoje = hojeBR()) {
+  const { min, motivo } = minimoDoQuarto(C, p, ocupadas, hoje);
+  if (noitesEntre(p.inicio, p.fim) < min) throw erro(`Nesse período${motivo ? ` (${motivo})` : ""} a estadia mínima neste quarto é de ${min} noites.`);
 }
 
 /* ---------------- Mercado Pago: cobrança (Checkout Pro) ---------------- */
